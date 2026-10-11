@@ -176,6 +176,7 @@ class Tomboulides final : public FlowBase {
   const int porder_;
   const int dim_;
   int nvel_;
+  int sDofInt_;  
 
   // Coefficients necessary to take a time step (including dt).
   // Assumed to be externally managed and determined, so just get a
@@ -186,6 +187,7 @@ class Tomboulides final : public FlowBase {
   bool sw_stab_;
   double Reh_factor_, Reh_offset_;
 
+  bool slip_exist_ = false;  
   bool disable_qt_;
 
   StopWatch sw_press_, sw_helm_;
@@ -231,15 +233,20 @@ class Tomboulides final : public FlowBase {
   mfem::ParGridFunction* gradV_gf_ = nullptr;
   mfem::ParGridFunction* gradW_gf_ = nullptr;
   mfem::ParGridFunction* gradS_gf_ = nullptr;
+  mfem::ParGridFunction* divu_gf_ = nullptr;  
   // mfem::ParGridFunction *buffer_uInlet_ = nullptr;
   mfem::VectorGridFunctionCoefficient* velocity_field_ = nullptr;
   mfem::GridFunctionCoefficient* swirl_field_ = nullptr;
   mfem::ParGridFunction* epsi_gf_ = nullptr;
-
+  
+  mfem::ParGridFunction* slip_gf_ = nullptr;
+  mfem::VectorGridFunctionCoefficient* slip_field_ = nullptr;  
+  
   /// Pressure FEM objects and fields
   mfem::FiniteElementCollection* pfec_ = nullptr;
   mfem::ParFiniteElementSpace* pfes_ = nullptr;
   mfem::ParGridFunction* p_gf_ = nullptr;
+  mfem::ParGridFunction* pFilter_gf_ = nullptr;  
   mfem::ParGridFunction* iorho_gf_ = nullptr;
   mfem::ParGridFunction* resp_gf_ = nullptr;
   mfem::ParGridFunction* pp_div_rad_comp_gf_ = nullptr;
@@ -316,12 +323,14 @@ class Tomboulides final : public FlowBase {
 
   // mfem "form" objects used to create operators
   mfem::ParBilinearForm* L_iorho_form_ = nullptr;  // \int (1/\rho) \nabla \phi_i \cdot \nabla \phi_j
+  // mfem::ParMixedBilinearForm* L_iorho_form_ = nullptr;  
   mfem::ParLinearForm* forcing_form_ = nullptr;    // \int \phi_i f
   mfem::ParNonlinearForm* Nconv_form_ = nullptr;   // \int \vphi_i \cdot [(u \cdot \nabla) u]
   mfem::ParBilinearForm* Ms_form_ = nullptr;       // mass matrix = \int \vphi_i \cdot \vphi_j
   mfem::ParBilinearForm* Mv_form_ = nullptr;       // mass matrix = \int \vphi_i \cdot \vphi_j
   mfem::ParMixedBilinearForm* D_form_ = nullptr;   // divergence = \int \phi_i \nabla \cdot \vphi_j
   mfem::ParMixedBilinearForm* G_form_ = nullptr;   // gradient = \int \vphi_i \cdot \nabla \phi_j
+  mfem::ParMixedBilinearForm* Gp_form_ = nullptr; 
   mfem::ParBilinearForm* Mv_rho_form_ = nullptr;   // mass matrix (density weighted) = \int \rho \vphi_i \cdot \vphi_j
   mfem::ParBilinearForm* Hv_form_ = nullptr;
   mfem::ParLinearForm* pp_div_bdr_form_ = nullptr;
@@ -347,6 +356,7 @@ class Tomboulides final : public FlowBase {
   mfem::OperatorHandle Mv_rho_op_;
   mfem::OperatorHandle D_op_;
   mfem::OperatorHandle G_op_;
+  mfem::OperatorHandle Gp_op_;  
   mfem::OperatorHandle Hv_op_;
   mfem::OperatorHandle Ms_rho_op_;
   mfem::OperatorHandle Hs_op_;
@@ -408,6 +418,7 @@ class Tomboulides final : public FlowBase {
   mfem::Vector utheta_m1_vec_;
   mfem::Vector utheta_m2_vec_;
   mfem::Vector utheta_next_vec_;
+  mfem::Vector slip_;  
 
   mfem::Vector tmpR0b_;
   mfem::Vector swDiff_vec_;
@@ -520,6 +531,10 @@ class Tomboulides final : public FlowBase {
 
   /// additional initialization actions
   void setup();
+
+  /// particular to slip boundary conditions
+  // void updateSlipBC();
+  
 };
 
 #endif  // TOMBOULIDES_HPP_

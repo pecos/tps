@@ -79,7 +79,14 @@ MFEM_HOST_DEVICE double Tabulated::computeRateCoefficient(const double& T_h, con
                                                           const bool isElectronInvolved,
                                                           [[maybe_unused]] const double* nsp) {
   double temp = (isElectronInvolved) ? T_e : T_h;
-  return table_->eval(temp);
+  double rcMax, rcMin;
+  rcMin = 1.0e-15;
+  rcMax = 1.0e+15;
+  double rc;
+  rc = table_->eval(temp);
+  rc = max(rc,rcMin);
+  rc = min(rc,rcMax);  
+  return rc; 
 }
 
 MFEM_HOST_DEVICE GridFunctionReaction::GridFunctionReaction(int comp)

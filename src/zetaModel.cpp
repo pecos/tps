@@ -92,6 +92,8 @@ ZetaModel::ZetaModel(mfem::ParMesh* pmesh, LoMachOptions* loMach_opts, temporalS
   tpsP_->getInput("ransModel/v2-production-rate-coeff-limit", v2Prod_fLimiter_coeff_, 1.0e6);
   tpsP_->getInput("ransModel/inlet-scale", inlet_scale_, 1.0);
   tpsP_->getInput("ransModel/mutMax-scale", mutMax_scale_, 1.0e5);
+  tpsP_->getInput("ransModel/Cmu", Cmu_, 0.22);  
+  tpsP_->getInput("ransModel/tdr-new", tdrNew_, false);    
   tpsP_->getInput("ransModel/robust-f", robust_, false);
   if (rank0_ && robust_) {
     std::cout << " Using experimental robustified-f formulation!" << endl;
@@ -449,7 +451,11 @@ void ZetaModel::initializeSelf() {
   tmpR0c_.SetSize(sfes_truevsize);
 
   rhoDt_gf_.SetSpace(sfes_);
-
+  rhoDt_gf_ = 0.0;
+  
+  rhoDe_gf_.SetSpace(sfes_);  
+  rhoDe_gf_ = 0.0;  
+  
   sMag_gf_.SetSpace(sfes_);
   sMag_gf_ = 1.0e-12;
   strain_.SetSize(6 * sfes_truevsize);
@@ -529,6 +535,16 @@ void ZetaModel::initializeSelf() {
         AddTKEDirichletBC(tke_value, inlet_attr);
         AddV2DirichletBC(2.0 / 3.0 * tke_value, inlet_attr);
 
+	// correct this option
+      } else if (type == "user2D") {
+        Array<int> inlet_attr(pmesh_->bdr_attributes.Max());
+        inlet_attr = 0;
+        inlet_attr[patch - 1] = 1;
+        double tke_value;
+        tpsP_->getRequiredInput((basepath + "/tke").c_str(), tke_value);
+        AddTKEDirichletBC(tke_value, inlet_attr);
+        AddV2DirichletBC(2.0 / 3.0 * tke_value, inlet_attr);
+	
       } else if (type == "interpolate") {
         if (rank0_) {
           std::cout << "Zeta Model: Setting interpolated Dirichlet TKE on patch = " << patch
@@ -555,7 +571,8 @@ void ZetaModel::initializeSelf() {
         AddV2DirichletBC(v2_scaled_field_, inlet_attr);
 
         // this is an approximation that neglects tansport terms (assumes steady and equilibrium which is not correct)
-        tdr_field_ = new GridFunctionCoefficient(&prod_plus_tkeDiff_gf_);
+        // tdr_field_ = new GridFunctionCoefficient(&prod_plus_tkeDiff_gf_);
+        tdr_field_ = new GridFunctionCoefficient(extData_interface_->TDRdata);	
         AddTDRDirichletBC(tdr_field_, inlet_attr);
 
       } else if (type == "fully-developed-pipe") {
@@ -727,7 +744,14 @@ void ZetaModel::initializeOperators() {
   ek_rho_coeff_ = new ProductCoefficient(*ek_coeff_, *rho_coeff_);
   tke_diag_coeff_ = new SumCoefficient(*rhoDt_coeff_, *rhoTTS_coeff_, 1.0, des_wgt_);
   // tke_diag_coeff_ = new SumCoefficient(*rhoDt_coeff_, *ek_rho_coeff_, 1.0, des_wgt_);
-  tdr_diag_coeff_ = new SumCoefficient(*rhoDt_coeff_, *Ce2rhoTTS_coeff_, 1.0, des_wgt_);
+  tdrNewDestruction_coeff_ = new GridFunctionCoefficient(&rhoDe_gf_);
+
+  if (tdrNew_) {
+    tdr_diag_coeff_ = new SumCoefficient(*rhoDt_coeff_, *tdrNewDestruction_coeff_, 1.0, des_wgt_);    
+  } else {
+    tdr_diag_coeff_ = new SumCoefficient(*rhoDt_coeff_, *Ce2rhoTTS_coeff_, 1.0, des_wgt_);
+  }
+  
   zeta_diag_coeff_ = new SumCoefficient(*rhoDt_coeff_, *Pk_coeff_, 1.0, 1.0);
   v2_diag_coeff_ = new SumCoefficient(*rhoDt_coeff_, *rhoTTS_coeff_, 1.0, 6.0 * des_wgt_);
   // v2_diag_coeff_ = new SumCoefficient(*rhoDt_coeff_, *ek_rho_coeff_, 1.0, 6.0*des_wgt_);
@@ -1243,6 +1267,7 @@ void ZetaModel::step() {
   (thermoChem_interface_->density)->GetTrueDofs(rho_);
   (thermoChem_interface_->viscosity)->GetTrueDofs(mu_);
   (sponge_interface_->diff_multiplier)->GetTrueDofs(mult_);
+  // if (rank0_) std::cout << "Zeta-f: okay 1" << endl;  
 
   // Set current time for Dirichlet boundary conditions.
   for (auto& tke_dbc : tke_dbcs_) {
@@ -1257,6 +1282,7 @@ void ZetaModel::step() {
   for (auto& zeta_dbc : zeta_dbcs_) {
     zeta_dbc.coeff->SetTime(time_ + dt_);
   }
+  // if (rank0_) std::cout << "Zeta-f: okay 2" << endl;    
 
   // preliminaries
   // updateBC();
@@ -1274,7 +1300,11 @@ void ZetaModel::step() {
   // if (rank0_) {std::cout << "v2-f tke complete" << endl;}
 
   // TDR step
-  tdrStep();
+  if (tdrNew_) {  
+    tdrStepNew();
+  } else {
+    tdrStep();
+  }  
   // if (rank0_) {std::cout << "v2-f tdr complete" << endl;}
 
   // f-Rate
@@ -1458,6 +1488,8 @@ void ZetaModel::updateTTS() {
     // dTTS[i] = wgt * T1 + (1.0 - wgt) * T3;
     dTTS[i] = smoothMax(T1, T3);
 
+    // dTTS[i] = std::min(dTTS[i], T2);
+
     // including stag-limit T in nuT only
     // dTTS[i] = std::min(T1, T2);
 
@@ -1480,21 +1512,21 @@ void ZetaModel::updateTTS() {
 void ZetaModel::updateTLS() {
   const double* dTKE = tke_next_.HostRead();
   const double* dTDR = tdr_next_.HostRead();
-  // const double *dv2 = v2_next_.HostRead();
+  const double *dv2 = v2_next_.HostRead();
   // const double *dZeta = zeta_next_.HostRead();
-  // const double *dSmag = sMag_.HostRead();
+  const double *dSmag = sMag_.HostRead();
   const double* dMu = mu_.HostRead();
   const double* dRho = rho_.HostRead();
   double* dTLS = tls_.HostReadWrite();
 
   // double wgt = 1.0;
-  // double Clength;
-  // Clength = 1.0 / (std::sqrt(6.0) * Cmu_);
+  double Clength;
+  Clength = 1.0 / (std::sqrt(6.0) * Cmu_);
   for (int i = 0; i < SdofInt_; i++) {
     double L1, L3;
-    // double L2;
+    double L2;
     L1 = std::pow(dTKE[i], 1.5) / std::max(dTDR[i], tdr_min_);
-    // L2 = Clength * std::pow(dTKE[i], 1.5) / (dSmag[i] * std::max(dv2[i], v2_min_));
+    L2 = Clength * std::pow(dTKE[i], 1.5) / (dSmag[i] * std::max(dv2[i], v2_min_));
     L3 = Cn_ * std::pow((std::pow(dMu[i] / dRho[i], 3.0) / std::max(dTDR[i], tdr_min_)), 0.25);
 
     // basic => ignore stag anom L for now
@@ -1512,7 +1544,10 @@ void ZetaModel::updateTLS() {
     // wgt = std::tanh(tanh_half_ * dTLS[i]/L3);
     // wgt = std::tanh(tanh_half_ * (L1/L3) * (L1/L3));
     // dTLS[i] = Cl_ * (wgt * L1 + (1.0 - wgt) * L3);
-    dTLS[i] = Cl_ * smoothMax(L1, L3);
+    // dTLS[i] = Cl_ * smoothMax(L1, L3);
+    
+    dTLS[i] = smoothMax(L1, L3);
+    dTLS[i] = Cl_ * smoothMin(dTLS[i], L2);
 
     // dTLS[i] = std::max(dTLS[i], tls_min_);
     dTLS[i] = smoothMax(dTLS[i], tls_min_);
@@ -1974,6 +2009,176 @@ void ZetaModel::tdrStep() {
   tdr_next_gf_.SetFromTrueDofs(tdr_next_);
 }
 
+void ZetaModel::tdrStepNew() {
+  // Build the right-hand-side
+  res_ = 0.0;
+
+  // convection (->tmpR0_)
+  convection("tdr");
+  res_.Add(-1.0, tmpR0_);
+
+  // for unsteady term, compute and add known part of BDF unsteady term
+  tmpR0_.Set(time_coeff_.bd1 / dt_, tdr_);
+  tmpR0_.Add(time_coeff_.bd2 / dt_, tdr_nm1_);
+  tmpR0_.Add(time_coeff_.bd3 / dt_, tdr_nm2_);
+  MsRho_->AddMult(tmpR0_, res_, -1.0);
+
+  // production-classic
+  /*
+  tmpR0_.Set(1.0, prod_next_);
+  tmpR0_ /= tts_next_;
+  {
+    double ceps1_min;
+    ceps1_min = 1.4 * (1.0 + 0.05 * std::sqrt(1.5));
+    const double* dz = zeta_next_.HostRead();
+    double* data = tmpR0_.HostReadWrite();
+    for (int i = 0; i < SdofInt_; i++) {
+      double ceps1 = 1.4 * (1.0 + 0.05 / std::sqrt(std::max(dz[i], zeta_min_)));
+      ceps1 = std::min(ceps1, 1.55);
+      ceps1 = std::max(ceps1, ceps1_min);
+      data[i] *= ceps1;
+    }
+  }
+  Ms_->AddMult(tmpR0_, res_, +1.0);
+  */
+
+  
+  // production-new
+  // 16.0/3.0 * nu * tke * sMag / (0.01*TLS)^2;
+  // other possible from pressure-hessian velocity-gradient correlation
+  // 4/3 * (tdr*nu)^(1/2) * lapl(k) ~ 4/3 * (tdr*nu)^(1/2) * tke / (C*L)^2
+  // prod of tdr with decreasing P, destruction with increasing P:  -Cp * grad(P)/P * 4/3 * (tdr*nu)^(1/2) * tke / (C*L)^2
+  /**/
+  tmpR0_ = 0.0;
+  {
+    const double *dk = tke_next_.HostRead();
+    const double *de = tdr_next_.HostRead();    
+    const double *dTLS = tls_.HostRead();
+    const double *dTTS = tts_.HostRead();    
+    const double* dSmag = sMag_.HostRead();
+    const double* dMu = mu_.HostRead();
+    const double* dRho = rho_.HostRead();
+    const double* dz = zeta_next_.HostRead();
+    const double* dP = prod_next_.HostRead();    
+    double* data = tmpR0_.HostReadWrite();
+    double cp = 16.0/3.0; // * 1.0/(0.01*0.01);
+    double lscale, L1, L3, ceps1_min, prod_basic;
+    ceps1_min = 1.4 * (1.0 + 0.05 * std::sqrt(1.5));      
+    for (int i = 0; i < SdofInt_; i++) {
+      double ceps1 = 1.4 * (1.0 + 0.05 / std::sqrt(std::max(dz[i], zeta_min_)));      
+      L1 = 0.01 * std::pow(dk[i], 1.5) / std::max(de[i], tdr_min_);
+      L3 = Cn_ * std::pow((std::pow(dMu[i] / dRho[i], 3.0) / std::max(de[i], tdr_min_)), 0.25);      
+      lscale = std::max(L1,L3);
+      prod_basic = ceps1 * dP[i] / dTTS[i];
+      prod_basic = std::max(prod_basic,0.0);
+      data[i] = cp * dMu[i] * dk[i] * dSmag[i] / (lscale*lscale);
+      // data[i] = std::min(data[i],prod_basic);
+    }
+  }
+  Ms_->AddMult(tmpR0_, res_, +1.0);
+  /**/
+
+  // destruction-classic
+  // tmpR0_.Set(Ce2_, tdr_next_);
+  // tmpR0_ /= tts_next_;
+  
+  // destruction-new
+  /**/
+  // 1.0e3 * 16.0/9.0 * (nu^2) * tke / (0.01*TLS)^4;
+  {
+    const double *dk = tke_next_.HostRead();
+    const double *de = tdr_next_.HostRead();        
+    const double *dTLS = tls_.HostRead();
+    const double *dTTS = tts_.HostRead();    
+    const double* dSmag = sMag_.HostRead();
+    const double* dMu = mu_.HostRead();
+    const double* dRho = rho_.HostRead();
+    const double* dz = zeta_next_.HostRead();
+    double* data = tmpR0_.HostReadWrite();
+    double cd = 16.0/9.0 * Cde_; // * 1.0/std::pow(0.01,4);
+    double lscale, L1, L3, De_basic;    
+    for (int i = 0; i < SdofInt_; i++) {
+      L1 = 0.01 * std::pow(dk[i], 1.5) / std::max(de[i], tdr_min_);
+      L3 = Cn_ * std::pow((std::pow(dMu[i] / dRho[i], 3.0) / std::max(de[i], tdr_min_)), 0.25);     
+      lscale = std::max(L1,L3);
+      De_basic = Ce2_ * de[i] / dTTS[i];
+      De_basic = std::max(De_basic,0.0);      
+      data[i] = cd * std::pow(dMu[i]/dRho[i],2) * dk[i]/ std::pow(lscale,4);
+      // data[i] = std::min(data[i],De_basic);
+      data[i] *= dRho[i];
+    }
+  }
+  /**/
+  
+  // tmpR0_ *= (1.0 - des_wgt_);
+  // MsRho_->AddMult(tmpR0_, res_, -1.0);  
+
+  // if doing part implicitly
+  // tmpR0_ /= tdr_next_;
+  // tmpR0_ = 0.0;
+  rhoDe_gf_.SetFromTrueDofs(tmpR0_); 
+  
+  // filter rhs
+  res_gf_.SetFromTrueDofs(res_);
+  filter_gf_.ProjectGridFunction(res_gf_);
+  res_gf_.ProjectGridFunction(filter_gf_);
+  res_gf_.GetTrueDofs(res_);
+  
+  // Update Helmholtz operator
+  rhoDt_gf_ = *(thermoChem_interface_->density);
+  rhoDt_gf_ *= (time_coeff_.bd0 / dt_);
+  diag_coeff_ = tdr_diag_coeff_;
+  diff_total_coeff_ = tdr_diff_total_coeff_;
+
+  // boundary condition -> moved to after tke solve
+  // Array<int> empty;
+  // Lk_form_->Update();
+  // Lk_form_->Assemble();
+  // Lk_form_->FormSystemMatrix(tke_ess_tdof_, Lk_);
+  // Lk_form_->FormSystemMatrix(empty, Lk_);
+  // Lk_->Mult(tke_next_, tmpR0_);
+  // MsRhoInv_->Mult(tmpR0_, tmpR0a_);
+  // tmpR0a_ *= -1.0;
+  // tdr_wall_gf_.SetFromTrueDofs(tmpR0a_);
+
+  He_form_->Update();
+  He_form_->Assemble();
+  He_form_->FormSystemMatrix(tdr_ess_tdof_, He_);
+
+  HeInv_->SetOperator(*He_);
+  if (partial_assembly_) {
+    delete HeInvPC_;
+    Vector diag_pa(sfes_->GetTrueVSize());
+    He_form_->AssembleDiagonal(diag_pa);
+    HeInvPC_ = new OperatorJacobiSmoother(diag_pa, tdr_ess_tdof_);
+    HeInv_->SetPreconditioner(*HeInvPC_);
+  }
+
+  // project new tdr bc onto gf which transfers actual ess bc's to solver
+  for (auto& tdr_dbc : tdr_dbcs_) {
+    tdr_next_gf_.ProjectBdrCoefficient(*tdr_dbc.coeff, tdr_dbc.attr);
+    // tdr_next_gf_.ProjectBdrCoefficient(*tdr_wall_eval_coeff_, tdr_dbc.attr);
+  }
+  sfes_->GetRestrictionMatrix()->MultTranspose(res_, res_gf_);
+
+  Vector Xt2, Bt2;
+  He_form_->FormLinearSystem(tdr_ess_tdof_, tdr_next_gf_, res_gf_, He_, Xt2, Bt2, 1);
+
+  // solve helmholtz eq for temp
+  HeInv_->Mult(Bt2, Xt2);
+  assert(HeInv_->GetConverged());
+
+  He_form_->RecoverFEMSolution(Xt2, res_gf_, tdr_next_gf_);
+  tdr_next_gf_.GetTrueDofs(tdr_next_);
+
+  // hard-clip
+  double* dTDR = tdr_next_.HostReadWrite();
+  for (int i = 0; i < SdofInt_; i++) {
+    dTDR[i] = std::max(dTDR[i], 0.0);
+  }
+  tdr_next_gf_.SetFromTrueDofs(tdr_next_);
+}
+
 void ZetaModel::zetaStep() {
   // Build the right-hand-side
   res_ = 0.0;
@@ -2134,12 +2339,14 @@ void ZetaModel::v2Step() {
 
   // hard-clip
   {
-    // const double* dtke = tke_next_.HostReadWrite();
+    const double* dtke = tke_next_.HostRead();
     double* dv2 = v2_next_.HostReadWrite();
     for (int i = 0; i < SdofInt_; i++) {
       dv2[i] = std::max(dv2[i], 0.0);
       // clip when used in certain areas, allow to be above 2/3k for destruction in v2
-      // dv2[i] = std::min(dv2[i], 2.0/3.0 * dtke[i]);
+
+      // zeta will be automatically capped with this active
+      dv2[i] = std::min(dv2[i], 2.0/3.0 * dtke[i]);
       // if (dv2[i] != dv2[i]) std::cout << " v2 is actually NaN!" << endl;
     }
   }
@@ -2233,7 +2440,10 @@ void ZetaModel::fStep() {
 
   // solve helmholtz eq for temp
   HfInv_->Mult(Bt2, Xt2);
-  assert(HfInv_->GetConverged());
+  //assert(HfInv_->GetConverged());
+  if ( !(HfInv_->GetConverged()) ) {
+    if (rank0_) grvy_printf(ginfo, "Warning f-solve not converged give tolerance and maximum steps.\n");    
+  }        
 
   Hf_form_->RecoverFEMSolution(Xt2, resf_gf_, fRate_gf_);
   fRate_gf_.GetTrueDofs(fRate_);
@@ -2313,7 +2523,7 @@ void ZetaModel::fStepRobustified() {
     }
   }
 
-  // shift and part of of Pf
+  // shift and part of Pf
   {
     const double* dz = zeta_.HostRead();
     const double* dT = tts_.HostRead();
@@ -2362,8 +2572,11 @@ void ZetaModel::fStepRobustified() {
 
   // solve helmholtz eq for temp
   HfInv_->Mult(Bt2, Xt2);
-  assert(HfInv_->GetConverged());
-
+  // assert(HfInv_->GetConverged());
+  if ( !(HfInv_->GetConverged()) ) {
+    if (rank0_) grvy_printf(ginfo, "Warning f-solve not converged give tolerance and maximum steps.\n");    
+  }      
+  
   Hf_form_->RecoverFEMSolution(Xt2, resf_gf_, fRate_gf_);
   fRate_gf_.GetTrueDofs(fRate_);
 

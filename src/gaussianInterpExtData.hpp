@@ -142,6 +142,7 @@ class GaussianInterpExtData : public ExternalDataBase {
   ParGridFunction swirl0_gf_;
   ParGridFunction nut_gf_;
   ParGridFunction tke_gf_;
+  ParGridFunction tdr_gf_;  
   ParGridFunction v2_gf_;
   ParGridFunction Yn_gf_;
   ParGridFunction Yfull_gf_;
@@ -178,6 +179,9 @@ class GaussianInterpExtData : public ExternalDataBase {
   /// Return a pointer to the current v2 ParGridFunction.
   ParGridFunction* GetExternalInterpolatedTurbV2() { return &v2_gf_; }
 
+  /// Return a pointer to the current TDR ParGridFunction.
+  ParGridFunction* GetExternalInterpolatedTurbDissipationRate() { return &tdr_gf_; }
+  
   /// Return a pointer to the current eddy viscosity ParGridFunction.
   ParGridFunction* GetExternalInterpolatedEddyViscosity() { return &nut_gf_; }
 };

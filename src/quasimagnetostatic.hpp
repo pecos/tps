@@ -64,6 +64,7 @@ class QuasiMagnetostaticSolverBase : public TPS::Solver {
   mfem::GridFunctionCoefficient* plasma_conductivity_coef_;
 
   mfem::ParGridFunction* joule_heating_;
+  // mfem::ParGridFunction* jhRegion_;  
 
   bool storeE_;
   mfem::ParGridFunction* Ereal_;

@@ -57,6 +57,7 @@ GeometricSponge::GeometricSponge(mfem::ParMesh* pmesh, LoMachOptions* loMach_opt
 
   tpsP_->getInput("spongeMultiplier/uniform", uniform.isEnabled, false);
   tpsP_->getInput("spongeMultiplier/plane", plane.isEnabled, false);
+  tpsP_->getInput("spongeMultiplier/plane2", plane2.isEnabled, false);  
   tpsP_->getInput("spongeMultiplier/cylinder", cylinder.isEnabled, false);
   tpsP_->getInput("spongeMultiplier/annulus", annulus.isEnabled, false);
 
@@ -75,6 +76,17 @@ GeometricSponge::GeometricSponge(mfem::ParMesh* pmesh, LoMachOptions* loMach_opt
     tpsP_->getRequiredInput("spongeMultiplier/planeMult", plane.mult);
   }
 
+  if (plane2.isEnabled) {
+    tpsP_->getRequiredVecElem("spongeMultiplier/plane2Normal", plane2.normal[0], 0);
+    tpsP_->getRequiredVecElem("spongeMultiplier/plane2Normal", plane2.normal[1], 1);
+    tpsP_->getRequiredVecElem("spongeMultiplier/plane2Normal", plane2.normal[2], 2);
+    tpsP_->getRequiredVecElem("spongeMultiplier/plane2Point", plane2.point[0], 0);
+    tpsP_->getRequiredVecElem("spongeMultiplier/plane2Point", plane2.point[1], 1);
+    tpsP_->getRequiredVecElem("spongeMultiplier/plane2Point", plane2.point[2], 2);
+    tpsP_->getRequiredInput("spongeMultiplier/plane2Width", plane2.width);
+    tpsP_->getRequiredInput("spongeMultiplier/plane2Mult", plane2.mult);
+  }
+  
   if (cylinder.isEnabled) {
     tpsP_->getRequiredVecElem("spongeMultiplier/cylinderPoint", cylinder.point[0], 0);
     tpsP_->getRequiredVecElem("spongeMultiplier/cylinderPoint", cylinder.point[1], 1);
@@ -97,7 +109,7 @@ GeometricSponge::GeometricSponge(mfem::ParMesh* pmesh, LoMachOptions* loMach_opt
     tpsP_->getRequiredInput("spongeMultiplier/annulusMult", annulus.mult);
   }
 
-  if (!uniform.isEnabled && !plane.isEnabled && !cylinder.isEnabled && !annulus.isEnabled) {
+  if (!uniform.isEnabled && !plane.isEnabled && !plane2.isEnabled && !cylinder.isEnabled && !annulus.isEnabled) {
     if (rank0_) {
       std::cout << "No sponge enabled.  Supported types: unifrom, plane, cylinder, and annulus" << endl;
     }
@@ -156,6 +168,7 @@ void GeometricSponge::setup() {
     double wgt = 1.0;
     if (uniform.isEnabled) spongeUniform(wgt);
     if (plane.isEnabled) spongePlane(coords, wgt);
+    if (plane2.isEnabled) spongePlane2(coords, wgt);    
     if (cylinder.isEnabled) spongeCylinder(coords, wgt);
     if (annulus.isEnabled) spongeAnnulus(coords, wgt);
     data[i] = wgt;
@@ -181,6 +194,37 @@ void GeometricSponge::spongePlane(double* x, double& wgt) {
   for (int d = 0; d < dim_; d++) point[d] = plane.point[d];
   width = plane.width;
   factor = plane.mult;
+
+  // get settings
+  factor = max(factor, 1.0);
+
+  // distance from plane
+  dist = 0.;
+  for (int d = 0; d < dim_; d++) s[d] = (x[d] - point[d]);
+  for (int d = 0; d < dim_; d++) dist += s[d] * normal[d];
+
+  // weight
+  wgt0 = 0.5 * (tanh(0.0 / width - 2.0) + 1.0);
+  wgt_lcl = 0.5 * (tanh(dist / width - 2.0) + 1.0);
+  wgt_lcl = (wgt_lcl - wgt0) / (1.0 - wgt0);
+  wgt_lcl = std::max(wgt_lcl, 0.0);
+  wgt_lcl *= (factor - 1.0);
+  wgt_lcl += 1.0;
+  wgt = max(wgt, wgt_lcl);
+}
+
+// This is messy, should be reworked to obviate code duplication
+void GeometricSponge::spongePlane2(double* x, double& wgt) {
+  double normal[3];
+  double point[3];
+  double s[3];
+  double factor, width, dist, wgt0;
+  double wgt_lcl;
+
+  for (int d = 0; d < dim_; d++) normal[d] = plane2.normal[d];
+  for (int d = 0; d < dim_; d++) point[d] = plane2.point[d];
+  width = plane2.width;
+  factor = plane2.mult;
 
   // get settings
   factor = max(factor, 1.0);

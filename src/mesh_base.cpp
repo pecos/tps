@@ -281,6 +281,11 @@ void MeshBase::initializeViz(ParaViewDataCollection& pvdc) {
 
 /// Build grid scale grid function
 void MeshBase::computeGridScale() {
+
+  // a simpler way would be to use
+  // grid_func.GetElementAverages(avgs)
+  // where avgs c L2, then project back to H1
+  
   gridScale_ = new ParGridFunction(fes_);
   ParGridFunction dofCount(fes_);
   {
@@ -346,7 +351,7 @@ void MeshBase::computeGridScale() {
     // Compute means.
     for (int i = 0; i < nSize; i++) {
       const int nz = zones_per_vdof[i];
-      if (nz) {
+      if (nz > 0) {
         data[i] /= nz;
       }
     }

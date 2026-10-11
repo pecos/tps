@@ -57,6 +57,65 @@ static double sigmaTorchStartUp(const Vector& pos) {
   const double y = pos[1];                                        // axial location
 
   // const double r0 = 0.005;
+  // const double y0 = 0.135;
+  // const double ysig = 0.015;
+
+  /*
+  const double sigma =
+      2000. * std::exp(-0.5 * (x / r0) * (x / r0)) * std::exp(-0.5 * ((y - y0) / ysig) * ((y - y0) / ysig));
+  */
+
+  // additions for 3d, this should just use "SetConstantPlasmaConductivity" in equation_of_state.cpp
+  const double z = pos[2];
+  const double rCyl = 0.029;
+  // const double rsig = 0.005;  // 5mm
+  const double rsig = 0.0075;
+  const double ysig = 0.1;
+  const double y0 = 0.15;  // step location
+
+  double radius_here = std::sqrt(x * x + z * z);
+  double rwgt, hwgt;
+  double sigma;
+  rwgt = std::exp(-0.5 * (radius_here / rsig) * (radius_here / rsig));
+  hwgt = std::exp(-0.5 * ((y - y0) / ysig) * ((y - y0) / ysig));
+  if (radius_here >= rCyl) rwgt = 0.0;
+  sigma = 4000. * rwgt * hwgt;
+
+  // if (sigma > 1.0) {
+  //   std::cout << "sigma: " << sigma << " radius: " << radius_here << " y: " << y << endl;
+  // }
+
+  return sigma;
+}
+
+static double sigmaTorchStartUp2D(const Vector& pos) {
+  const double x = std::sqrt(pos[0] * pos[0]);  // radial location
+  const double y = pos[1];                      // axial location
+
+  // additions for 3d, this should just use "SetConstantPlasmaConductivity" in equation_of_state.cpp
+  const double rCyl = 0.029;
+  const double rsig = 0.005;  // 5mm
+  const double ysig = 0.01;
+  const double y0 = 0.15;  // step location
+
+  double radius_here = std::sqrt(x * x);
+  double rwgt, hwgt;
+  double sigma;
+  rwgt = std::exp(-0.5 * (radius_here / rsig) * (radius_here / rsig));
+  hwgt = std::exp(-0.5 * ((y - y0) / ysig) * ((y - y0) / ysig));
+  if (radius_here >= rCyl) rwgt = 0.0;
+  sigma = 4000. * rwgt * hwgt;
+
+  return sigma;
+}
+
+/* old todd verion
+static double sigmaTorchStartUp(const Vector& pos) {
+  // const double x = pos[0];  // radial location
+  const double x = std::sqrt(pos[0] * pos[0] + pos[2] * pos[2]);  // radial location
+  const double y = pos[1];                                        // axial location
+
+  // const double r0 = 0.005;
   const double r0 = 0.0067;
   const double y0 = 0.135;
   const double ysig = 0.015;
@@ -66,8 +125,10 @@ static double sigmaTorchStartUp(const Vector& pos) {
 
   return sigma;
 }
+*/
 
 static FunctionCoefficient sigma_start_up(sigmaTorchStartUp);
+static FunctionCoefficient sigma_start_up_2d(sigmaTorchStartUp2D);
 
 LteThermoChem::LteThermoChem(mfem::ParMesh* pmesh, LoMachOptions* loMach_opts, temporalSchemeCoefficients& time_coeff,
                              ParGridFunction* gridScale, TPS::Tps* tps)
@@ -181,7 +242,7 @@ LteThermoChem::LteThermoChem(mfem::ParMesh* pmesh, LoMachOptions* loMach_opts, t
   tps->getInput("loMach/ltethermo/max-temperature", Tmax_, 100000.0);
 
   tps->getInput("loMach/ltethermo/linear-solver-rtol", rtol_, 1e-12);
-  tps->getInput("loMach/ltethermo/linear-solver-max-iter", max_iter_, 1000);
+  tps->getInput("loMach/ltethermo/linear-solver-max-iter", max_iter_, 4000);
   tps->getInput("loMach/ltethermo/linear-solver-verbosity", pl_solve_, 0);
 
   // use full stabilization for all but momentum
@@ -190,6 +251,18 @@ LteThermoChem::LteThermoChem(mfem::ParMesh* pmesh, LoMachOptions* loMach_opts, t
   tpsP_->getInput("loMach/ltethermo/Reh_offset", Reh_offset_, 0.0);
   tpsP_->getInput("loMach/ltethermo/neumann-temp", neumann_temp_, false);
 
+  // for under-resolved thermal boundary layers
+  tpsP_->getInput("loMach/ltethermo/thermal-gradient-factor", CtDiff_, 1.0);
+  tpsP_->getInput("loMach/ltethermo/thermal-gradient-stabilization", thermal_gradient_mult_, false);  
+
+  tpsP_->getInput("loMach/tomboulides/msolve-atol", mass_inverse_atol_, default_atol_);
+  tpsP_->getInput("loMach/tomboulides/msolve-maxIters", mass_inverse_max_iter_, default_max_iter_);
+
+  tpsP_->getInput("loMach/torch-cold-start", torch_cold_start_, false);
+
+  // Duplicating this logical here as w/o it, sigma will be updated with diffusivities
+  tpsP_->getInput("cycle-avg-joule-coupled/fixed-conductivity", fixed_conductivity_, false);
+  
   if (sw_stab_) {
     if (rank0_) std::cout << "Using SUPG in LTE thermo chem!" << std::endl;
   }
@@ -283,12 +356,21 @@ void LteThermoChem::initializeSelf() {
   if (rank0_) grvy_printf(ginfo, "LteThermoChem paces constructed...\n");
 
   int sfes_truevsize = sfes_->GetTrueVSize();
+  int vfes_truevsize = vfes_->GetTrueVSize();  
 
   Qt_.SetSize(sfes_truevsize);
   Qt_ = 0.0;
   Qt_gf_.SetSpace(sfes_);
   Qt_gf_ = 0.0;
 
+  delta_gf_.SetSpace(sfes_);
+  // delta_gf_ = 0.0;
+  //delta_gf_ = (gridScale_gf_->GetData());
+  //gridScale_gf_->GetData(delta_gf_);
+  delta_gf_ = *gridScale_gf_;
+  thermal_stab_gf_.SetSpace(sfes_);
+  thermal_stab_gf_ = 0.0;
+  
   Tn_.SetSize(sfes_truevsize);
   Tn_next_.SetSize(sfes_truevsize);
 
@@ -371,8 +453,17 @@ void LteThermoChem::initializeSelf() {
   radiation_sink_ = 0.0;
 
   tmpR0_.SetSize(sfes_truevsize);
+  tmpR0a_.SetSize(sfes_truevsize);  
   tmpR0b_.SetSize(sfes_truevsize);
-
+  tmpR0_ = 0.0;
+  tmpR0a_ = 0.0;  
+  tmpR0b_ = 0.0;
+  
+  tmpR1_.SetSize(vfes_truevsize);
+  tmpR1a_.SetSize(vfes_truevsize);
+  tmpR1_ = 0.0;
+  tmpR1a_ = 0.0;
+  
   R0PM0_gf_.SetSpace(sfes_);
 
   if (rank0_) grvy_printf(ginfo, "LteThermoChem vectors and gf initialized...\n");
@@ -513,7 +604,7 @@ void LteThermoChem::initializeSelf() {
           // // field is read after this projection, if it does not satisfy
           // // this BC, there will be a discrepancy (which will be
           // // eliminated after the first step).
-          // Tn_gf_.ProjectBdrCoefficient(*temperature_bc_field_, inlet_attr);
+          //Tn_gf_.ProjectBdrCoefficient(*temperature_bc_field_, inlet_attr);
         } else {
           if (rank0_) {
             std::cout << "Calorically Perfect: Setting zero Neumann temperature on patch = " << patch << std::endl;
@@ -583,8 +674,18 @@ void LteThermoChem::initializeOperators() {
   const double dt_ = time_coeff_.dt;
 
   // TODO(trevilo): Put a flag for this!!!!
-  sigma_gf_.ProjectCoefficient(sigma_start_up);
+  // gdit todd.. sigma_gf_.ProjectCoefficient(sigma_start_up);
 
+  if (torch_cold_start_) {
+    if (rank0_) std::cout << " Cold start selected.  Specifying sigma field." << endl;
+    if (dim_ == 3) {
+      sigma_gf_.ProjectCoefficient(sigma_start_up);
+    } else {
+      sigma_gf_.ProjectCoefficient(sigma_start_up_2d);
+    }
+  }
+
+  
   Array<int> empty;
 
   // GLL integration rule (Numerical Integration)
@@ -595,8 +696,8 @@ void LteThermoChem::initializeOperators() {
   // const IntegrationRule &ir_nli = gll_rules_.Get(sfes_->GetFE(0)->GetGeomType(), 4 * order_);
   // const IntegrationRule &ir_di = gll_rules_.Get(sfes_->GetFE(0)->GetGeomType(), 3 * order_ - 1);
   const IntegrationRule& ir_i = gll_rules_.Get(sfes_->GetFE(0)->GetGeomType(), 2 * order_ - 1);
-  const IntegrationRule& ir_nli = gll_rules_.Get(sfes_->GetFE(0)->GetGeomType(), 2 * order_ - 1);
-  const IntegrationRule& ir_di = gll_rules_.Get(sfes_->GetFE(0)->GetGeomType(), 2 * order_ - 1);
+  const IntegrationRule& ir_nli = gll_rules_.Get(sfes_->GetFE(0)->GetGeomType(), 2 * order_ + 1);
+  const IntegrationRule& ir_di = gll_rules_.Get(sfes_->GetFE(0)->GetGeomType(), 2 * order_ + 1);
   if (rank0_) std::cout << "Integration rules set" << endl;
 
   // coefficients for operators
@@ -642,7 +743,7 @@ void LteThermoChem::initializeOperators() {
 
   // artifical diffusion coefficients
   if (sw_stab_ || qt_filter_) {
-    gscale_coeff_ = new GridFunctionCoefficient(gridScale_gf_);
+    gscale_coeff_ = new GridFunctionCoefficient(gridScale_gf_);      
   }
 
   if (sw_stab_) {
@@ -679,6 +780,24 @@ void LteThermoChem::initializeOperators() {
     gscale2_coeff_ = new ProductCoefficient(*gscale_coeff_, *gscale_coeff_);
   }
 
+  // Gradient
+  G_form_ = new ParMixedBilinearForm(sfes_, vfes_);
+  GradientIntegrator* g_mblfi;
+  if (axisym_) {
+    g_mblfi = new GradientIntegrator(radius_coeff);
+  } else {
+    g_mblfi = new GradientIntegrator();
+  }
+  if (numerical_integ_) {
+    g_mblfi->SetIntRule(&ir_i);
+  }
+  G_form_->AddDomainIntegrator(g_mblfi);
+  if (partial_assembly_) {
+    G_form_->SetAssemblyLevel(AssemblyLevel::PARTIAL);
+  }
+  G_form_->Assemble();
+  G_form_->FormRectangularSystemMatrix(empty, empty, G_op_);  
+  
   // Convection: Atemperature(i,j) = \int_{\Omega} \phi_i \rho Cp u \cdot \nabla \phi_j
   At_form_ = new ParBilinearForm(sfes_);
   ConvectionIntegrator* at_blfi;
@@ -716,6 +835,45 @@ void LteThermoChem::initializeOperators() {
   Ms_form_->Assemble();
   Ms_form_->FormSystemMatrix(empty, Ms_);
 
+
+  // Vector space mass matrix (used in gradient calcs)
+  Mv_form_ = new ParBilinearForm(vfes_);
+  VectorMassIntegrator* mv_blfi;
+  if (axisym_) {
+    mv_blfi = new VectorMassIntegrator(radius_coeff);
+  } else {
+    mv_blfi = new VectorMassIntegrator;
+  }
+  if (numerical_integ_) {
+    mv_blfi->SetIntRule(&ir_i);
+  }
+  Mv_form_->AddDomainIntegrator(mv_blfi);
+  if (partial_assembly_) {
+    Mv_form_->SetAssemblyLevel(AssemblyLevel::PARTIAL);
+  }
+  Mv_form_->Assemble();
+  Mv_form_->FormSystemMatrix(empty, Mv_op_);
+
+  // Inverse (unweighted) mass operator (velocity space)
+  if (partial_assembly_) {
+    Vector diag_pa(vfes_->GetTrueVSize());
+    Mv_form_->AssembleDiagonal(diag_pa);
+    Mv_inv_pc_ = new OperatorJacobiSmoother(diag_pa, empty);
+  } else {
+    Mv_inv_pc_ = new HypreSmoother(*Mv_op_.As<HypreParMatrix>());
+    dynamic_cast<HypreSmoother*>(Mv_inv_pc_)->SetType(HypreSmoother::Jacobi, 1);
+  }
+  Mv_inv_ = new CGSolver(vfes_->GetComm());
+  Mv_inv_->iterative_mode = false;
+  Mv_inv_->SetOperator(*Mv_op_);
+  Mv_inv_->SetPreconditioner(*Mv_inv_pc_);
+  Mv_inv_->SetPrintLevel(pl_solve_);
+  Mv_inv_->SetRelTol(rtol_);
+  Mv_inv_->SetAbsTol(1e-18);
+  Mv_inv_->SetMaxIter(max_iter_);
+
+  
+  
   // mass matrix with rho * Cp weight
   M_rho_Cp_form_ = new ParBilinearForm(sfes_);
   MassIntegrator* mrc_blfi;
@@ -1039,6 +1197,50 @@ void LteThermoChem::initializeOperators() {
     Tn_next_gf_.GetTrueDofs(Tn_next_);
   }
 
+  // Filter grid-scale used to amplify kappa
+  {
+    if (rank0_) std::cout << "*** Smoothing delta in LTE ***" << std::endl;
+    // Build the right-hand-side
+    resT_ = 0.0;
+    delta_gf_.GetTrueDofs(tmpR0_);
+    M_rho_Cp_->AddMult(tmpR0_, resT_);
+
+    bd0_over_dt.constant = 1.0;
+    kappa_gf_ = 0.01;
+
+    Ht_form_->Update();
+    Ht_form_->Assemble();
+    Ht_form_->FormSystemMatrix(empty, Ht_);
+
+    HtInv_->SetOperator(*Ht_);
+    if (partial_assembly_) {
+      delete HtInvPC_;
+      Vector diag_pa(sfes_->GetTrueVSize());
+      Ht_form_->AssembleDiagonal(diag_pa);
+      HtInvPC_ = new OperatorJacobiSmoother(diag_pa, empty);
+      HtInv_->SetPreconditioner(*HtInvPC_);
+    }
+
+    // Prepare for the solve
+    // for (auto& temp_dbc : temp_dbcs_) {
+    //   Tn_next_gf_.ProjectBdrCoefficient(*temp_dbc.coeff, temp_dbc.attr);
+    // }
+    sfes_->GetRestrictionMatrix()->MultTranspose(resT_, resT_gf_);
+
+    Vector Xt2, Bt2;
+    if (partial_assembly_) {
+      auto* HC = Ht_.As<ConstrainedOperator>();
+      EliminateRHS(*Ht_form_, *HC, empty, delta_gf_, resT_gf_, Xt2, Bt2, 1);
+    } else {
+      Ht_form_->FormLinearSystem(empty, delta_gf_, resT_gf_, Ht_, Xt2, Bt2, 1);
+    }
+
+    // solve helmholtz eq for temp
+    HtInv_->Mult(Bt2, Xt2);
+    assert(HtInv_->GetConverged());
+    Ht_form_->RecoverFEMSolution(Xt2, resT_gf_, delta_gf_);
+  }
+
   // After IC is filled, compute density
   updateDensity();
 
@@ -1154,6 +1356,7 @@ void LteThermoChem::step() {
   jh_form_->Assemble();
   jh_form_->ParallelAssemble(jh_);
 
+  /*
   // this bit is to prevent joule heating bleed -> make more elegant and then move to separate routine
   ParGridFunction coordsDof(vfes_);
   pmesh_->GetNodes(coordsDof);
@@ -1177,6 +1380,7 @@ void LteThermoChem::step() {
       djh[i] *= wgt;
     }
   }
+  */
 
   resT_ += jh_;
 
@@ -1290,6 +1494,10 @@ void LteThermoChem::initializeViz(ParaViewDataCollection& pvdc) {
   pvdc.RegisterField("Cp", &Cp_gf_);
   pvdc.RegisterField("Sjoule", &jh_gf_);
   pvdc.RegisterField("epsilon_rad", &radiation_sink_gf_);
+  if(thermal_gradient_mult_) {
+    pvdc.RegisterField("kappaFactor", &thermal_stab_gf_);
+    pvdc.RegisterField("lte-delta", &delta_gf_);    
+  }
 }
 
 void LteThermoChem::extrapolateTemperature() {
@@ -1357,15 +1565,95 @@ void LteThermoChem::updateProperties() {
   thermal_diff_total_gf_ *= Cp_gf_;
   thermal_diff_total_gf_.Add(1.0, kappa_gf_);
   thermal_diff_total_gf_ *= (*sponge_interface_->diff_multiplier);
+
+  // adding Smag-like thermal diff coefficient here (really should be in algebraic-subgrid)
+  if (thermal_gradient_mult_) {
+    
+    G_op_->Mult(Tn_,tmpR1a_);
+    Mv_inv_->Mult(tmpR1a_,tmpR1_); // is this the issue?
+    /*
+    for (int jj = 0; jj < dim_; jj++) {
+      {
+        double* dv = tmpR1a_.ReadWrite();
+        double* ds = tmpR0a_.ReadWrite();    
+        for (int ii = 0; ii < Tn_.Size(); ++ii) {
+	  ds[ii] = dv[ii + jj*sDofInt_];
+        }
+      }
+      MsInv_->Mult(tmpR0a_,tmpR0_);
+      {
+        double* dv = tmpR1_.ReadWrite();
+        double* ds = tmpR0_.ReadWrite();          
+        for (int ii = 0; ii < Tn_.Size(); ++ii) {
+   	  dv[ii + jj*sDofInt_] = ds[ii];
+        }      
+      }
+    }
+    */
+    
+    thermal_diff_total_gf_.GetTrueDofs(tmpR0_);   
+    delta_gf_.GetTrueDofs(tmpR0b_);    
+   
+    double tFactor, invT2, delta2, gradT2;
+    {
+      const double* d_T = Tn_.Read();
+      const double* d_delta = tmpR0b_.Read();
+      const double* d_gradT = tmpR1_.Read();
+      double* d_tFact = tmpR0a_.ReadWrite();      
+      double* d_tDiff = tmpR0_.ReadWrite();
+      for (int i = 0; i < Tn_.Size(); ++i) {      
+        gradT2 = d_gradT[i + 0*sDofInt_]*d_gradT[i + 0*sDofInt_] + d_gradT[i + 1*sDofInt_]*d_gradT[i + 1*sDofInt_];
+        if (dim_ == 3) gradT2 += d_gradT[i + 2*sDofInt_]*d_gradT[i + 2*sDofInt_];
+	invT2 = 1.0 / (d_T[i] * d_T[i]);
+        delta2 = d_delta[i] * d_delta[i];
+        tFactor = delta2 * invT2 * gradT2;
+        tFactor = CtDiff_ * std::sqrt(tFactor);
+        tFactor += 1.0;
+	d_tFact[i] = tFactor;
+        // d_tDiff[i] *= tFactor;
+      }      
+    }
+    thermal_stab_gf_.SetFromTrueDofs(tmpR0a_);
+    thermal_diff_total_gf_.SetFromTrueDofs(tmpR0_);
+  }
+  
 }
 
 void LteThermoChem::evaluatePlasmaConductivityGF() {
-  {
-    const double* d_T = Tn_next_.Read();
 
+  // if (rank0_) std::cout << " +++ cold-start: " << torch_cold_start_ << " fixed sigma: " << fixed_conductivity_ << endl;      
+  if (!torch_cold_start_ && !fixed_conductivity_) {
+    // if (rank0_) std::cout << " Setting sigma from LTE tables!" << endl;    
+    const double* d_T = Tn_next_.Read();
     double* d_sigma = sigma_.Write();
     MFEM_FORALL(i, Tn_.Size(), { d_sigma[i] = sigma_table_->eval(d_T[i]); });
   }
+
+  // HERE: artificially set sigma to zero outside of torch
+  // much simpler than mucking with joule_heating_ in qmsa solver
+  {
+    ParGridFunction coordsDof(vfes_);
+    pmesh_->GetNodes(coordsDof);
+    double rCyl = 0.029;
+    double* d_sigma = sigma_.HostReadWrite();  
+    
+    for (int i = 0; i < sDofInt_; i++) {
+      double x, z, dist;
+      double wgt;
+      x = coordsDof(0 * sDofInt_ + i);
+      // y = coordsDof(1 * sDofInt_ + i);
+      dist = x * x;
+      if (dim_ == 3) {
+        z = coordsDof(2 * sDofInt_ + i);
+        dist += z * z;
+      }
+      dist = std::sqrt(dist);
+      wgt = 1.0;
+      if (dist > rCyl) wgt = 0.0;
+      d_sigma[i] *= wgt;
+    }
+  }
+  
   sigma_gf_.SetFromTrueDofs(sigma_);
 }
 
@@ -1505,6 +1793,7 @@ void LteThermoChem::computeQt() {
   jh_form_->ParallelAssemble(jh_);
 
   // this bit is to prevent joule heating bleed -> make more elegant and then move to separate routine
+  /*
   ParGridFunction coordsDof(vfes_);
   pmesh_->GetNodes(coordsDof);
   double rCyl = 0.029;
@@ -1527,6 +1816,7 @@ void LteThermoChem::computeQt() {
       djh[i] *= wgt;
     }
   }
+  */
 
   tmpR0_ -= jh_;
 

@@ -55,14 +55,14 @@ FunctionCoefficient negative_radius_coeff(negativeRadius);
 /**
  * @brief Helper function to remove mean from a vector
  */
-void Orthogonalize(Vector& v, const ParFiniteElementSpace* pfes) {
+void Orthogonalize(Vector& v, const ParFiniteElementSpace* sfes) {
   double loc_sum = v.Sum();
   double global_sum = 0.0;
   int loc_size = v.Size();
   int global_size = 0;
 
-  MPI_Allreduce(&loc_sum, &global_sum, 1, MPI_DOUBLE, MPI_SUM, pfes->GetComm());
-  MPI_Allreduce(&loc_size, &global_size, 1, MPI_INT, MPI_SUM, pfes->GetComm());
+  MPI_Allreduce(&loc_sum, &global_sum, 1, MPI_DOUBLE, MPI_SUM, sfes->GetComm());
+  MPI_Allreduce(&loc_size, &global_size, 1, MPI_INT, MPI_SUM, sfes->GetComm());
 
   v -= global_sum / static_cast<double>(global_size);
 }
@@ -166,6 +166,7 @@ Tomboulides::~Tomboulides() {
   delete Hv_form_;
   delete Mv_rho_form_;
   delete G_form_;
+  delete Gp_form_;  
   delete D_form_;
   delete Mv_rho_inv_;
   delete Mv_rho_inv_pc_;
@@ -242,8 +243,7 @@ Tomboulides::~Tomboulides() {
   delete mu_total_gf_;
   delete resp_gf_;
   delete p_gf_;
-  delete pfes_;
-  delete pfec_;
+  delete pFilter_gf_;  
   delete resu_gf_;
   delete pp_div_gf_;
   delete curlcurl_gf_;
@@ -255,10 +255,14 @@ Tomboulides::~Tomboulides() {
   delete gradW_gf_;
   delete gradS_gf_;
   delete epsi_gf_;
+  // delete slip_gf_;
+  
   delete vfes_;
   delete vfec_;
   delete sfes_;
   delete sfec_;
+  delete pfes_;
+  delete pfec_;  
 }
 
 void Tomboulides::initializeSelf() {
@@ -278,25 +282,37 @@ void Tomboulides::initializeSelf() {
   sfec_ = new H1_FECollection(vorder_);
   sfes_ = new ParFiniteElementSpace(pmesh_, sfec_);
 
-  pfec_ = new H1_FECollection(porder_);
+  // slip_gf_ = new ParGridFunction(vfes_);
+  sDofInt_ = sfes_->GetTrueVSize();  
+
+  // without using L2-space, the porder field is just k-1 for filtering
+  int porder_set;
+  porder_set = porder_;
+  // if (vorder_ > 1) {
+  //  porder_set = vorder_ - 1;    
+  // }
+  pfec_ = new H1_FECollection(porder_set);
+  // pfec_ = new L2_FECollection(porder_,dim_);  
   pfes_ = new ParFiniteElementSpace(pmesh_, pfec_);
-  p_gf_ = new ParGridFunction(pfes_);
-  iorho_gf_ = new ParGridFunction(pfes_);
-  resp_gf_ = new ParGridFunction(pfes_);
-
+  pFilter_gf_ = new ParGridFunction(pfes_);
+  
+  p_gf_ = new ParGridFunction(sfes_);
+  iorho_gf_ = new ParGridFunction(sfes_); // not sure is l2 or h1...
+  resp_gf_ = new ParGridFunction(sfes_);  // not sure is l2 or h1, if it does need to be in p-space, must channge all places which use this as a container
+  divu_gf_ = new ParGridFunction(sfes_);
+  
   epsi_gf_ = new ParGridFunction(sfes_);
-
-  mu_total_gf_ = new ParGridFunction(pfes_);
+  mu_total_gf_ = new ParGridFunction(sfes_);
 
   // pp_div_rad_comp_gf_ = new ParGridFunction(pfes_, *pp_div_gf_);
   // u_next_rad_comp_gf_ = new ParGridFunction(pfes_, *u_next_gf_);
 
   if (axisym_) {
-    pp_div_rad_comp_gf_ = new ParGridFunction(pfes_);
-    u_next_rad_comp_gf_ = new ParGridFunction(pfes_);
+    pp_div_rad_comp_gf_ = new ParGridFunction(sfes_);
+    u_next_rad_comp_gf_ = new ParGridFunction(sfes_);
 
-    utheta_gf_ = new ParGridFunction(pfes_);
-    utheta_next_gf_ = new ParGridFunction(pfes_);
+    utheta_gf_ = new ParGridFunction(sfes_);
+    utheta_next_gf_ = new ParGridFunction(sfes_);
   }
 
   *u_curr_gf_ = 0.0;
@@ -304,6 +320,8 @@ void Tomboulides::initializeSelf() {
   *curl_gf_ = 0.0;
   *curlcurl_gf_ = 0.0;
   *resu_gf_ = 0.0;
+  // *slip_gf_ = 0.0;
+  *divu_gf_ = 0.0;  
 
   *gradU_gf_ = 0.0;
   *gradV_gf_ = 0.0;
@@ -359,26 +377,27 @@ void Tomboulides::initializeSelf() {
   if (axisym_) {
     ur_conv_forcing_vec_.SetSize(vfes_truevsize);
   }
+  // slip_.SetSize(vfes_truevsize);  
 
-  resp_vec_.SetSize(pfes_truevsize);
-  p_vec_.SetSize(pfes_truevsize);
-  pp_div_bdr_vec_.SetSize(pfes_truevsize);
-  u_bdr_vec_.SetSize(pfes_truevsize);
-  Qt_vec_.SetSize(pfes_truevsize);
-  rho_vec_.SetSize(pfes_truevsize);
-  mu_vec_.SetSize(pfes_truevsize);
-  Faxi_poisson_vec_.SetSize(pfes_truevsize);
+  resp_vec_.SetSize(sfes_truevsize); // what space?
+  p_vec_.SetSize(sfes_truevsize);
+  pp_div_bdr_vec_.SetSize(sfes_truevsize);
+  u_bdr_vec_.SetSize(sfes_truevsize);
+  Qt_vec_.SetSize(sfes_truevsize);
+  rho_vec_.SetSize(sfes_truevsize);
+  mu_vec_.SetSize(sfes_truevsize);
+  Faxi_poisson_vec_.SetSize(sfes_truevsize);
   if (axisym_) {
-    utheta_vec_.SetSize(pfes_truevsize);
-    utheta_m1_vec_.SetSize(pfes_truevsize);
-    utheta_m2_vec_.SetSize(pfes_truevsize);
-    utheta_next_vec_.SetSize(pfes_truevsize);
+    utheta_vec_.SetSize(sfes_truevsize);
+    utheta_m1_vec_.SetSize(sfes_truevsize);
+    utheta_m2_vec_.SetSize(sfes_truevsize);
+    utheta_next_vec_.SetSize(sfes_truevsize);
   }
 
   tmpR0_.SetSize(sfes_truevsize);
   tmpR1_.SetSize(vfes_truevsize);
   swDiff_vec_.SetSize(vfes_truevsize);
-  tmpR0b_.SetSize(pfes_truevsize);
+  tmpR0b_.SetSize(sfes_truevsize);
 
   gradU_.SetSize(vfes_truevsize);
   gradV_.SetSize(vfes_truevsize);
@@ -400,6 +419,7 @@ void Tomboulides::initializeSelf() {
   grad_Qt_vec_ = 0.0;
   ress_vec_ = 0.0;
   S_poisson_vec_ = 0.0;
+  // slip_ = 0.0;
 
   resp_vec_ = 0.0;
   p_vec_ = 0.0;
@@ -549,7 +569,6 @@ void Tomboulides::initializeSelf() {
       // loop over all boundary elements
       // tmpR1_ = 0.0;
       // double *data = tmpR1_.HostWrite();
-      // int sDofInt = sfes_->GetTrueVSize();
       int nCount = 0;
       Vector uSingleInlet;
       uSingleInlet.SetSize(dim_);
@@ -571,7 +590,9 @@ void Tomboulides::initializeSelf() {
           ElementTransformation* Tr = vfes_->GetMesh()->GetFaceTransformation(iFace);
 
           // changing order from 1
-          const IntegrationRule ir = gll_rules.Get(Tr->GetGeometryType(), 2 * vorder_ - 1);
+	  // 2 * fespace.GetOrder(0) + mesh.GetElementTransformation(0)->OrderW();
+          // const IntegrationRule ir = gll_rules.Get(Tr->GetGeometryType(), 2 * vorder_ - 1);
+	  const IntegrationRule ir = gll_rules.Get(Tr->GetGeometryType(), 2 * vorder_ + pmesh_->GetElementTransformation(0)->OrderW());
 
           // face normal
           for (int i = 0; i < ir.GetNPoints(); i++) {
@@ -678,7 +699,7 @@ void Tomboulides::initializeSelf() {
                   << " cnt: " << nCount << endl;
       }
       addVelDirichletBC(uGlobal, inlet_attr);
-
+      
     } else if (type == "interpolate") {
       if (pmesh_->GetMyRank() == 0) {
         std::cout << "Tomboulides: Setting interpolated Dirichlet velocity on patch = " << patch << std::endl;
@@ -774,6 +795,99 @@ void Tomboulides::initializeSelf() {
         tpsP_->getInput((basepath + "/swirl").c_str(), swirl, 0.0);
         addSwirlDirichletBC(swirl, wall_attr);
       }
+
+      /*  
+    } else if (type == "slip2D") {
+      if (pmesh_->GetMyRank() == 0) {
+        std::cout << "Tomboulides: Setting slip-wall Dirichlet velocity on patch = " << patch << std::endl;
+      }
+
+
+      
+    // 2. Mark the boundary attributes where you want no-penetration (u . n = 0)
+    Array<int> no_pen_bdr(mesh.bdr_attributes.Max());
+    no_pen_bdr = 0;
+    no_pen_bdr[patch-1] = 1; // Enforce on boundary attribute 1
+
+    // 3. Identify true degrees of freedom (DOFs) on the designated boundary
+    Array<int> bdr_true_dofs;
+    vfes_->GetBoundaryTrueDofs(bdr_true_dofs, no_pen_bdr);
+
+    // 5. Construct a constraint matrix to isolate the normal components
+    // We create a sparse matrix P that zeroes out the normal projection.
+    SparseMatrix *P = new SparseMatrix(fespace.GetTrueVSize());
+    for (int i = 0; i < fespace.GetTrueVSize(); i++)
+    {
+        P->Set(i, i, 1.0); // Identity default
+    }
+    
+    // Compute normals at boundary integration points to modify boundary DOFs
+    Vector nor(dim);
+    Array<int> vdofs;
+    
+    for (int i = 0; i < mesh.GetNBE(); i++)
+    {
+        if (no_pen_bdr[mesh.GetBdrAttribute(i) - 1] == 0) continue;
+
+        ElementTransformation *T = mesh.GetBdrElementTransformation(i);
+        const FiniteElement *fe = fespace.GetBE(i);
+        int ndof = fe->GetDof();
+        
+        fespace.GetBdrElementVDofs(i, vdofs);
+	
+        // Loop over the nodes of the boundary element
+        for (int j = 0; j < ndof; j++)
+        {
+            IntegrationPoint ip = fe->GetNodes().IntPoint(j);
+            T->SetSelection(j);
+            
+            // Get the physical unit normal vector at this boundary node
+            CalcOrtho(T->Jacobian(), nor);
+            nor /= nor.Norml2();
+
+            // Extract the vector component DOF indices for this specific node
+            // This mapping depends on your chosen fespace Ordering
+            int dof_x = vdofs[j];
+            int dof_y = vdofs[j + ndof]; 
+            int dof_z = (dim == 3) ? vdofs[j + 2 * ndof] : -1;
+
+            // Clear the diagonal defaults for these spatial components
+            P->Set(dof_x, dof_x, 1.0 - nor(0) * nor(0));
+            P->Set(dof_y, dof_y, 1.0 - nor(1) * nor(1));
+            
+            // Cross-coupling entries to project out the normal direction
+            P->Set(dof_x, dof_y, -nor(0) * nor(1));
+            P->Set(dof_y, dof_x, -nor(1) * nor(0));
+
+            if (dim == 3)
+            {
+                P->Set(dof_z, dof_z, 1.0 - nor(2) * nor(2));
+                P->Set(dof_x, dof_z, -nor(0) * nor(2));
+                P->Set(dof_z, dof_x, -nor(2) * nor(0));
+                P->Set(dof_y, dof_z, -nor(1) * nor(2));
+                P->Set(dof_z, dof_y, -nor(2) * nor(1));
+            }
+        }
+    }
+    P->Finalize();
+
+
+    
+      slip_exist_ = true;
+      
+      // only support 2d mesh for now
+      assert(dim_ == 2);
+
+      Array<int> wall_attr(pmesh_->bdr_attributes.Max());
+      wall_attr = 0;
+      wall_attr[patch - 1] = 1;
+
+      // note this procedure must be performed at every timestep
+      slip_field_ = new VectorGridFunctionCoefficient(slip_gf_);      
+      updateSlipBC(); // -> takes next loop, dont have to even do this here, just set to zero
+      addVelDirichletBC(slip_field_, wall_attr);
+      */
+      
     } else {
       if (pmesh_->GetMyRank() == 0) {
         std::cout << "Tomboulides: When reading " << basepath << ", encountered wall type = " << type << std::endl;
@@ -961,26 +1075,34 @@ void Tomboulides::initializeOperators() {
   // Gauss-Lobatto quad pts correspond to the Gauss-Lobatto nodes.
   // For most terms this will result in an under-integration, but it
   // has the nice consequence that the mass matrix is diagonal.
-  const IntegrationRule& ir_ni_v = gll_rules.Get(vfes_->GetFE(0)->GetGeomType(), 2 * vorder_ - 1);
-  const IntegrationRule& ir_ni_p = gll_rules.Get(pfes_->GetFE(0)->GetGeomType(), 2 * porder_ - 1);
+  // const IntegrationRule& ir_ni_v = gll_rules.Get(vfes_->GetFE(0)->GetGeomType(), 2 * vorder_ - 1);
+  // const IntegrationRule& ir_ni_s = gll_rules.Get(sfes_->GetFE(0)->GetGeomType(), 2 * vorder_ - 1);
+  //const IntegrationRule& ir_ni_v = gll_rules.Get(vfes_->GetFE(0)->GetGeomType(), 2 * vorder_ + pmesh_->GetElementTransformation(0)->OrderW());
+  //const IntegrationRule& ir_ni_s = gll_rules.Get(sfes_->GetFE(0)->GetGeomType(), 2 * vorder_ + pmesh_->GetElementTransformation(0)->OrderW());
+
+  const IntegrationRule& ir_ni_v = gll_rules.Get(vfes_->GetFE(0)->GetGeomType(), 3 * vorder_);
+  const IntegrationRule& ir_ni_s = gll_rules.Get(sfes_->GetFE(0)->GetGeomType(), 2 * vorder_ + 1);  
+  
+  // const IntegrationRule& ir_ni_p = gll_rules.Get(pfes_->GetFE(0)->GetGeomType(), 2 * porder_ - 1);
 
   // Empty array, use where we want operators without BCs
   Array<int> empty;
 
   // Get Dirichlet dofs
   vfes_->GetEssentialTrueDofs(vel_ess_attr_, vel_ess_tdof_);
-  pfes_->GetEssentialTrueDofs(pres_ess_attr_, pres_ess_tdof_);
+  sfes_->GetEssentialTrueDofs(pres_ess_attr_, pres_ess_tdof_);
   if (axisym_) {
-    pfes_->GetEssentialTrueDofs(swirl_ess_attr_, swirl_ess_tdof_);
+    sfes_->GetEssentialTrueDofs(swirl_ess_attr_, swirl_ess_tdof_);
   }
 
   // Create the operators
 
   // Variable coefficient Laplacian: \nabla \cdot ( (1/\rho) \nabla )
-  L_iorho_form_ = new ParBilinearForm(pfes_);
+  L_iorho_form_ = new ParBilinearForm(sfes_);
+  // L_iorho_form_ = new ParMixedBilinearForm(pfes_,sfes_); // (L2,H1)  
   auto* L_iorho_blfi = new DiffusionIntegrator(*iorho_coeff_);
   if (numerical_integ_) {
-    L_iorho_blfi->SetIntRule(&ir_ni_p);
+    L_iorho_blfi->SetIntRule(&ir_ni_s);
   }
   L_iorho_form_->AddDomainIntegrator(L_iorho_blfi);
 
@@ -997,15 +1119,16 @@ void Tomboulides::initializeOperators() {
 
   L_iorho_form_->Assemble();
   L_iorho_form_->FormSystemMatrix(pres_ess_tdof_, L_iorho_op_);
+  // L_iorho_form_->FormRectangularSystemMatrix(pres_ess_tdof_, empty, L_iorho_op_);  
 
   // Variable coefficient Laplacian inverse (gets destoryed and rebuilt every step)
   L_iorho_lor_ = new ParLORDiscretization(*L_iorho_form_, pres_ess_tdof_);
   L_iorho_inv_pc_ = new HypreBoomerAMG(L_iorho_lor_->GetAssembledMatrix());
   L_iorho_inv_pc_->SetPrintLevel(pressure_solve_pl_);
-  L_iorho_inv_ortho_pc_ = new OrthoSolver(pfes_->GetComm());
+  L_iorho_inv_ortho_pc_ = new OrthoSolver(sfes_->GetComm());
   L_iorho_inv_ortho_pc_->SetSolver(*L_iorho_inv_pc_);
 
-  L_iorho_inv_ = new CGSolver(pfes_->GetComm());
+  L_iorho_inv_ = new CGSolver(sfes_->GetComm());
   L_iorho_inv_->iterative_mode = true;
   L_iorho_inv_->SetOperator(*L_iorho_op_);
   if (pres_dbcs_.empty()) {
@@ -1052,7 +1175,7 @@ void Tomboulides::initializeOperators() {
   // pressure Poisson equation.  In doing so, we ASSUME that the
   // pressure space and the Q space are the same.  Need to assert this
   // somehow.
-  Ms_form_ = new ParBilinearForm(pfes_);
+  Ms_form_ = new ParBilinearForm(sfes_);
   MassIntegrator* ms_blfi;
   if (axisym_) {
     ms_blfi = new MassIntegrator(radius_coeff);
@@ -1060,7 +1183,7 @@ void Tomboulides::initializeOperators() {
     ms_blfi = new MassIntegrator();
   }
   if (numerical_integ_) {
-    ms_blfi->SetIntRule(&ir_ni_p);
+    ms_blfi->SetIntRule(&ir_ni_s);
   }
   Ms_form_->AddDomainIntegrator(ms_blfi);
   if (partial_assembly_) {
@@ -1069,7 +1192,7 @@ void Tomboulides::initializeOperators() {
   Ms_form_->Assemble();
   Ms_form_->FormSystemMatrix(empty, Ms_op_);
 
-  Ms_rho_form_ = new ParBilinearForm(pfes_);
+  Ms_rho_form_ = new ParBilinearForm(sfes_);
   MassIntegrator* msr_blfi;
   if (axisym_) {
     msr_blfi = new MassIntegrator(*rad_rho_coeff_);
@@ -1077,7 +1200,7 @@ void Tomboulides::initializeOperators() {
     msr_blfi = new MassIntegrator(*rho_coeff_);
   }
   if (numerical_integ_) {
-    msr_blfi->SetIntRule(&ir_ni_p);
+    msr_blfi->SetIntRule(&ir_ni_s);
   }
   Ms_rho_form_->AddDomainIntegrator(msr_blfi);
   Ms_rho_form_->Assemble();
@@ -1166,7 +1289,7 @@ void Tomboulides::initializeOperators() {
   Mv_rho_inv_->SetMaxIter(mass_inverse_max_iter_);
 
   // Divergence operator
-  D_form_ = new ParMixedBilinearForm(vfes_, pfes_);
+  D_form_ = new ParMixedBilinearForm(vfes_, sfes_);
   VectorDivergenceIntegrator* vd_mblfi;
   if (axisym_) {
     vd_mblfi = new VectorDivergenceIntegrator(radius_coeff);
@@ -1184,7 +1307,7 @@ void Tomboulides::initializeOperators() {
   D_form_->FormRectangularSystemMatrix(empty, empty, D_op_);
 
   // Gradient
-  G_form_ = new ParMixedBilinearForm(pfes_, vfes_);
+  G_form_ = new ParMixedBilinearForm(sfes_, vfes_);
   // auto *g_mblfi = new GradientIntegrator();
   GradientIntegrator* g_mblfi;
   if (axisym_) {
@@ -1202,6 +1325,27 @@ void Tomboulides::initializeOperators() {
   G_form_->Assemble();
   G_form_->FormRectangularSystemMatrix(empty, empty, G_op_);
 
+  
+  // Gradient for pressure space to vel space
+  /*
+  Gp_form_ = new ParMixedBilinearForm(pfes_, vfes_);
+  GradientIntegrator* gp_mblfi;
+  if (axisym_) {
+    gp_mblfi = new GradientIntegrator(radius_coeff);
+  } else {
+    gp_mblfi = new GradientIntegrator();
+  }
+  if (numerical_integ_) {
+    gp_mblfi->SetIntRule(&ir_ni_p);
+  }
+  Gp_form_->AddDomainIntegrator(gp_mblfi);
+  if (partial_assembly_) {
+    Gp_form_->SetAssemblyLevel(AssemblyLevel::PARTIAL);
+  }
+  Gp_form_->Assemble();
+  Gp_form_->FormRectangularSystemMatrix(empty, empty, Gp_op_);
+  */
+  
   // Helmholtz
   Hv_form_ = new ParBilinearForm(vfes_);
   VectorMassIntegrator* hmv_blfi;
@@ -1255,7 +1399,7 @@ void Tomboulides::initializeOperators() {
   Hv_inv_->SetMaxIter(hsolve_max_iter_);
 
   //
-  pp_div_bdr_form_ = new ParLinearForm(pfes_);
+  pp_div_bdr_form_ = new ParLinearForm(sfes_);
   BoundaryNormalLFIntegrator* ppd_bnlfi;
   if (axisym_) {
     rad_pp_div_coeff_ = new ScalarVectorProductCoefficient(radius_coeff, *pp_div_coeff_);
@@ -1264,11 +1408,11 @@ void Tomboulides::initializeOperators() {
     ppd_bnlfi = new BoundaryNormalLFIntegrator(*pp_div_coeff_);
   }
   if (numerical_integ_) {
-    ppd_bnlfi->SetIntRule(&ir_ni_p);
+    ppd_bnlfi->SetIntRule(&ir_ni_s);
   }
   pp_div_bdr_form_->AddBoundaryIntegrator(ppd_bnlfi, vel_ess_attr_);
 
-  u_bdr_form_ = new ParLinearForm(pfes_);
+  u_bdr_form_ = new ParLinearForm(sfes_); // why is this in scalar space?
   for (auto& vel_dbc : vel_dbcs_) {
     BoundaryNormalLFIntegrator* ubdr_bnlfi;
     if (axisym_) {
@@ -1278,11 +1422,14 @@ void Tomboulides::initializeOperators() {
       ubdr_bnlfi = new BoundaryNormalLFIntegrator(*vel_dbc.coeff);
     }
     if (numerical_integ_) {
-      ubdr_bnlfi->SetIntRule(&ir_ni_p);
+      ubdr_bnlfi->SetIntRule(&ir_ni_s);
     }
     u_bdr_form_->AddBoundaryIntegrator(ubdr_bnlfi, vel_dbc.attr);
   }
+  // for slip, can we just add another boundary integrator with vel_ess_attr? (u*n=0 at slip walls)
+  //    u_bdr_form_->AddBoundaryIntegrator(ubdr_bnlfi, vel_ess_attr_);  
 
+  
   S_poisson_form_ = new ParLinearForm(vfes_);
   VectorDomainLFIntegrator* s_rhs_dlfi;
   if (axisym_) {
@@ -1308,10 +1455,10 @@ void Tomboulides::initializeOperators() {
   S_mom_form_->AddDomainIntegrator(s_mom_dlfi);
 
   if (axisym_) {
-    Faxi_poisson_form_ = new ParLinearForm(pfes_);
+    Faxi_poisson_form_ = new ParLinearForm(sfes_);
     auto* f_rhs_dlfi = new DomainLFIntegrator(*pp_div_rad_comp_coeff_);
     if (numerical_integ_) {
-      f_rhs_dlfi->SetIntRule(&ir_ni_p);
+      f_rhs_dlfi->SetIntRule(&ir_ni_s);
     }
     Faxi_poisson_form_->AddDomainIntegrator(f_rhs_dlfi);
 
@@ -1323,7 +1470,7 @@ void Tomboulides::initializeOperators() {
     ur_conv_axi_form_->AddDomainIntegrator(urca_dlfi);
 
     // Helmholtz
-    Hs_form_ = new ParBilinearForm(pfes_);
+    Hs_form_ = new ParBilinearForm(sfes_);
     auto* hms_blfi = new MassIntegrator(*rad_rho_over_dt_coeff_);
     auto* hds_blfi = new DiffusionIntegrator(*rad_mu_coeff_);
     auto* hfs_blfi = new MassIntegrator(*mu_over_rad_coeff_);
@@ -1348,7 +1495,7 @@ void Tomboulides::initializeOperators() {
     dynamic_cast<HypreSmoother*>(Hs_inv_pc_)
         ->SetPolyOptions(smoother_poly_order_, smoother_poly_fraction_, smoother_eig_est_);
 
-    Hs_inv_ = new CGSolver(pfes_->GetComm());
+    Hs_inv_ = new CGSolver(sfes_->GetComm());
     Hs_inv_->iterative_mode = true;
     Hs_inv_->SetOperator(*Hs_op_);
     Hs_inv_->SetPreconditioner(*Hs_inv_pc_);
@@ -1358,7 +1505,7 @@ void Tomboulides::initializeOperators() {
     Hs_inv_->SetMaxIter(hsolve_max_iter_);
 
     // Convection terms
-    As_form_ = new ParBilinearForm(pfes_);
+    As_form_ = new ParBilinearForm(sfes_);
 
     // NB: -1 so that sign is correct on rhs
     auto* as_blfi = new ConvectionIntegrator(*rad_rhou_coeff_, -1.0);
@@ -1367,11 +1514,11 @@ void Tomboulides::initializeOperators() {
     As_form_->Assemble();
     As_form_->FormSystemMatrix(empty, As_op_);
 
-    rho_ur_ut_form_ = new ParLinearForm(pfes_);
+    rho_ur_ut_form_ = new ParLinearForm(sfes_);
     auto* rurut_dlfi = new DomainLFIntegrator(*rho_ur_ut_coeff_);
     rho_ur_ut_form_->AddDomainIntegrator(rurut_dlfi);
 
-    swirl_var_viscosity_form_ = new ParLinearForm(pfes_);
+    swirl_var_viscosity_form_ = new ParLinearForm(sfes_);
     auto* svv_dlfi = new DomainLFIntegrator(*swirl_var_viscosity_coeff_);
     swirl_var_viscosity_form_->AddDomainIntegrator(svv_dlfi);
   }
@@ -1403,9 +1550,13 @@ void Tomboulides::initializeIO(IODataOrganizer& io) const {
 void Tomboulides::initializeViz(mfem::ParaViewDataCollection& pvdc) const {
   pvdc.RegisterField("velocity", u_curr_gf_);
   pvdc.RegisterField("pressure", p_gf_);
+  pvdc.RegisterField("divergence", divu_gf_);    
   if (axisym_) {
     pvdc.RegisterField("swirl", utheta_gf_);
   }
+  // if (slip_exist_) {
+  //   pvdc.RegisterField("slip", slip_gf_);    
+  // }
 }
 
 void Tomboulides::initializeStats(Averaging& average, IODataOrganizer& io, bool continuation) const {
@@ -1560,16 +1711,21 @@ void Tomboulides::step() {
   // Update total viscosity field
   updateTotalViscosity();
 
+  // update vel-state dependent slip BC, can add flag to skip if no slip bc's present
+  // if (slip_exist_) updateSlipBC();   
+
   // Update 1/rho field
   (*iorho_gf_) = 1.0;
   (*iorho_gf_) /= (*thermo_interface_->density);
 
   // Update the variable coefficient Laplacian to account for change
   // in density
+  Array<int> empty;  
   sw_press_.Start();
   L_iorho_form_->Update();
   L_iorho_form_->Assemble();
   L_iorho_form_->FormSystemMatrix(pres_ess_tdof_, L_iorho_op_);
+  // L_iorho_form_->FormRectangularSystemMatrix(pres_ess_tdof_, empty, L_iorho_op_);    
 
   // Update inverse for the variable coefficient Laplacian
   // TODO(trevilo): Really need to delete and recreate???
@@ -1591,10 +1747,10 @@ void Tomboulides::step() {
   L_iorho_inv_pc_->SetTol(0);
   // NOTE: other cycle types (i.e. not V-cycle) do not scale well in parallel, so option removed for now
   // L_iorho_inv_pc_->SetCycleType(1);
-  L_iorho_inv_ortho_pc_ = new OrthoSolver(pfes_->GetComm());
+  L_iorho_inv_ortho_pc_ = new OrthoSolver(sfes_->GetComm());
   L_iorho_inv_ortho_pc_->SetSolver(*L_iorho_inv_pc_);
 
-  L_iorho_inv_ = new CGSolver(pfes_->GetComm());
+  L_iorho_inv_ = new CGSolver(sfes_->GetComm());
   L_iorho_inv_->iterative_mode = true;
   L_iorho_inv_->SetOperator(*L_iorho_op_);
   if (pres_dbcs_.empty()) {
@@ -1609,7 +1765,7 @@ void Tomboulides::step() {
   sw_press_.Stop();
 
   // Update density weighted mass
-  Array<int> empty;
+  // Array<int> empty;
   Mv_rho_form_->Update();
   Mv_rho_form_->Assemble();
   Mv_rho_form_->FormSystemMatrix(empty, Mv_rho_op_);
@@ -1704,6 +1860,11 @@ void Tomboulides::step() {
   // Step 3: Poisson
   // ------------------------------------------------------------------------
 
+  // note: rather than rely on curl-curl magic, we can just have pressure live
+  // in p-1 space and define pressure laplacian to map H1(p-1) -> H1(p)
+  // and the grad operator used in velocity would also take H1(p-1) -> H1(p)
+  // this should further remove any oscillations (or H1 and L2 spaces)
+  
   // Extrapolate the velocity field (and store in u_next_gf_)
   {
     const auto d_u = u_vec_.Read();
@@ -1807,7 +1968,7 @@ void Tomboulides::step() {
   // Add ustar/dt contribution
   pp_div_vec_ += ustar_vec_;
 
-  // Evaluate and add variable viscosity terms
+  // Evaluate and add variable viscosity terms -> change spaces for this guy
   S_poisson_form_->Assemble();
   S_poisson_form_->ParallelAssemble(ress_vec_);
   Mv_rho_inv_->Mult(ress_vec_, S_poisson_vec_);
@@ -1852,6 +2013,10 @@ void Tomboulides::step() {
   pp_div_bdr_form_->ParallelAssemble(pp_div_bdr_vec_);
   resp_vec_.Add(1.0, pp_div_bdr_vec_);
 
+  // 1 oct 2026: why is this added? there is no ibp on this term, and if there is, it is zero \int_bdr{phi*u}dn
+  // OH, this is the term from Qt (div(n[n+1]))! BUT, there is still no ibp on Qt -> it is complete...
+  // is this effectively allowing divergence at dirichlet bc's by subtracting this from the rhs source to
+  // project out?
   u_bdr_form_->Assemble();
   u_bdr_form_->ParallelAssemble(u_bdr_vec_);
   resp_vec_.Add(-coeff_.bd0 / dt, u_bdr_vec_);
@@ -1859,7 +2024,7 @@ void Tomboulides::step() {
   // Orthogonalize rhs if no Dirichlet BCs on pressure
   sw_press_.Start();
   if (pres_dbcs_.empty()) {
-    Orthogonalize(resp_vec_, pfes_);
+    Orthogonalize(resp_vec_, sfes_);
   }
 
   for (auto& pres_dbc : pres_dbcs_) {
@@ -1867,10 +2032,11 @@ void Tomboulides::step() {
   }
 
   // Isn't this the same as SetFromTrueDofs????
-  pfes_->GetRestrictionMatrix()->MultTranspose(resp_vec_, *resp_gf_);
+  sfes_->GetRestrictionMatrix()->MultTranspose(resp_vec_, *resp_gf_);
 
   Vector X1, B1;
   L_iorho_form_->FormLinearSystem(pres_ess_tdof_, *p_gf_, *resp_gf_, L_iorho_op_, X1, B1, 1);
+  // L_iorho_form_->FormRectangularLinearSystem(pres_ess_tdof_, empty, *p_gf_, *resp_gf_, L_iorho_op_, X1, B1, 1);
   L_iorho_inv_->Mult(B1, X1);
   if (!L_iorho_inv_->GetConverged()) {
     if (rank0_) std::cout << "ERROR: Poisson solve did not converge." << std::endl;
@@ -1900,8 +2066,12 @@ void Tomboulides::step() {
   S_mom_form_->Assemble();
   S_mom_form_->ParallelAssemble(resu_vec_);
 
-  // -grad(p)
+  // -grad(p) -> changes spaces for this guy (use different guy really)
+  pFilter_gf_->ProjectGridFunction(*p_gf_);
+  p_gf_->ProjectGridFunction(*pFilter_gf_);
+  p_gf_->GetTrueDofs(p_vec_);  
   G_op_->AddMult(p_vec_, resu_vec_, -1.0);
+  // Gp_op_->AddMult(p_vec_, resu_vec_, -1.0);  
 
   // Add grad(mu * Qt) term
   Qt_vec_ *= mu_vec_;  // NB: pointwise multiply
@@ -2010,7 +2180,7 @@ void Tomboulides::step() {
       utheta_next_gf_->ProjectBdrCoefficient(*swirl_dbc.coeff, swirl_dbc.attr);
     }
 
-    pfes_->GetRestrictionMatrix()->MultTranspose(resp_vec_, *resp_gf_);
+    sfes_->GetRestrictionMatrix()->MultTranspose(resp_vec_, *resp_gf_);
 
     Vector Xs, Bs;
     Hs_form_->FormLinearSystem(swirl_ess_tdof_, *utheta_next_gf_, *resp_gf_, Hs_op_, Xs, Bs, 1);
@@ -2032,6 +2202,7 @@ void Tomboulides::step() {
     utheta_vec_ = utheta_next_vec_;
     utheta_gf_->SetFromTrueDofs(utheta_vec_);
   }
+  
 }
 
 double Tomboulides::computeL2Error() const {
@@ -2166,7 +2337,7 @@ double Tomboulides::maxVelocityMagnitude() {
     }
   }
 
-  MPI_Reduce(&local_max_vel_magnitude, &global_max_vel_magnitude, 1, MPI_DOUBLE, MPI_MAX, 0, pfes_->GetComm());
+  MPI_Reduce(&local_max_vel_magnitude, &global_max_vel_magnitude, 1, MPI_DOUBLE, MPI_MAX, 0, sfes_->GetComm());
 
   return global_max_vel_magnitude;
 }
@@ -2174,23 +2345,257 @@ double Tomboulides::maxVelocityMagnitude() {
 void Tomboulides::setup() { evaluateVelocityGradient(); }
 
 void Tomboulides::evaluateVelocityGradient() {
+  
   setScalarFromVector(u_next_vec_, 0, &tmpR0_);
   G_op_->Mult(tmpR0_, tmpR1_);
   Mv_inv_->Mult(tmpR1_, gradU_);
+  gradU_gf_->SetFromTrueDofs(gradU_);
+  
   setScalarFromVector(u_next_vec_, 1, &tmpR0_);
   G_op_->Mult(tmpR0_, tmpR1_);
   Mv_inv_->Mult(tmpR1_, gradV_);
+  gradV_gf_->SetFromTrueDofs(gradV_);
+  
   if (dim_ == 3) {
     setScalarFromVector(u_next_vec_, 2, &tmpR0_);
     G_op_->Mult(tmpR0_, tmpR1_);
     Mv_inv_->Mult(tmpR1_, gradW_);
+    gradW_gf_->SetFromTrueDofs(gradW_);    
   }
-  gradU_gf_->SetFromTrueDofs(gradU_);
-  gradV_gf_->SetFromTrueDofs(gradV_);
-  gradW_gf_->SetFromTrueDofs(gradW_);
 
   if (axisym_) {
     G_op_->Mult(utheta_next_vec_, tmpR1_);
     Mv_inv_->Mult(tmpR1_, gradS_);
   }
+
+  // divergence for viz (update for axisym)
+  {
+    const double* dGradU = gradU_.HostRead();
+    const double* dGradV = gradV_.HostRead();    
+    double* d_divu = tmpR0_.HostReadWrite();    
+    for (int ii = 0; ii < sDofInt_; ii++) {
+      d_divu[ii] = dGradU[ii] + dGradV[ii + sDofInt_];
+    }
+  }
+  if (dim_ == 3) {
+    const double* dGradW = gradW_.HostRead();
+    double* d_divu = tmpR0_.HostReadWrite();    
+    for (int ii = 0; ii < sDofInt_; ii++) {
+      d_divu[ii] += dGradW[ii + 2*sDofInt_];
+    }
+  }  
+  divu_gf_->SetFromTrueDofs(tmpR0_);
+  
 }
+
+/*
+void Tomboulides::updateSlipBC() {
+
+  // face coord system
+  double nMag;
+  Vector vel(dim_);
+  Vector uSlip(dim_);      
+  Vector normal;
+  Vector nTmp;
+  Vector tangent;
+  normal.SetSize(dim_);
+  tangent.SetSize(dim_);
+  normal = 0.0;
+  tangent = 0.0;
+
+  u_next_gf_->GetTrueDofs(u_vec_);
+  const auto du = u_vec_.Read();
+  auto ds = slip_.ReadWrite();  
+  
+  // do for all boundaries
+  // for (int bel = 0; bel < vfes_->GetNBE(); bel++) {
+  for (int bel = 0; bel < sfes_->GetNFbyType(mfem::FaceType::Boundary); bel++) {
+    
+    int iFace = sfes_->GetMesh()->GetBdrElementFaceIndex(bel);
+    int iEdge = sfes_->GetMesh()->GetBdrElementEdgeIndex(bel);    
+
+    // const int bdr_attr = mesh->GetBdrAttribute(iFace);
+    // if (bdr_attr_marker[bdr_attr-1] == 0) { continue; }
+    
+    // 1. Get the face transformation
+    ElementTransformation* TrFace = pmesh_->GetFaceTransformation(iFace);
+    //  doesnt exist... ElementTransformation* TrEdge = pmesh_->GetEdgeTransformation(iEdge);    
+
+    // 2. Set integration point at the center of the face geometry
+    TrFace->SetIntPoint(&mfem::Geometries.GetCenter(pmesh_->GetFaceBaseGeometry(iFace)));
+    // TrEdge->SetIntPoint(&mfem::Geometries.GetCenter(pmesh_->GetEdgeBaseGeometry(iEdge)));    
+
+    // 3. Compute orthogonal/normal vector (scaled by face area)
+    CalcOrtho(TrFace->Jacobian(), normal);
+    // CalcOrtho(TrEdge->Jacobian(), normal);    
+    nMag = 0.0;
+    for (int ii = 0; ii < dim_; ii++) nMag += normal[ii] * normal[ii];
+    normal /= sqrt(nMag);
+	  
+    // tangent
+    tangent[0] = normal[1];
+    tangent[1] = -normal[0];
+
+    // coord transformation matrix
+    DenseMatrix M(dim_, dim_);
+    for (int d = 0; d < dim_; d++) {
+      M(0, d) = normal[d];
+      M(1, d) = tangent[d];
+    }
+
+    // dofs of element
+    Array<int> dofs;
+    // sfes_->GetFaceDofs(iFace, dofs);
+    sfes_->GetEdgeDofs(iEdge, dofs);
+    int nDofs = dofs.Size();
+
+    // testing
+    // Call the function on your mfem::Mesh object
+    int elem_id, face_info;    
+    pmesh_->GetBdrElementAdjacentElement(bel, elem_id, face_info);
+    Array<int> edofs;
+    sfes_->GetElementDofs(elem_id,edofs);
+    int neDofs = edofs.Size();
+    
+    
+    for (int iDof = 0; iDof < nDofs; iDof++) {
+    // for (int iDof = 0; iDof < neDofs; iDof++) {      
+
+      // global dof index
+      int igDof = dofs[iDof];
+      // int igDof = edofs[iDof];      
+      
+      // slip determination
+      for (int ic = 0; ic < dim_; ic++) vel[ic] = du[igDof + ic*sDofInt_];
+      // if (normal[0] != 0.0) {
+      //   std::cout << "PRE " << iDof << ") " << vel[0] << " " << vel[1] << endl;	
+      //   std::cout << "normal: " << normal[0] << " " << normal[1] << endl;
+      //   std::cout << "tangent: " << tangent[0] << " " << tangent[1] << endl;		
+      // }
+
+      // transform local velocity to slip-plane-normal coords
+      uSlip = 0.0;
+      for (int ii = 0; ii < dim_; ii++) {
+        for (int jj = 0; jj < dim_; jj++) {
+          uSlip[ii] = uSlip[ii] + M(ii,jj) * vel[jj];
+        }
+      }
+
+      // zero the wall-normal part (normal is 0-dir)
+      uSlip[0] = 0.0;
+
+      // transform back to global
+      vel = 0.0;
+      for (int ii = 0; ii < dim_; ii++) {
+        for (int jj = 0; jj < dim_; jj++) {
+          vel[ii] = vel[ii] + M(jj,ii) * uSlip[jj];
+        }
+      }
+      // if (normal[0] != 0.0) {
+      //   std::cout << "POST " << iDof << ") " << vel[0] << " " << vel[1] << endl;
+      // }      
+
+      // testing
+      vel[1] = 0.0;
+      vel[0] = 34.6;        
+      
+      // assign to vector      
+      for (int ic = 0; ic < dim_; ic++) ds[igDof + ic*sDofInt_] = vel[ic];
+      
+    } // face dof loop
+  }  // bel loop
+
+  // testing...
+  // vel[1] = 0.0;
+  // vel[0] = 34.6;        
+  // for (int d = 0; d < dim_; d++) {
+  //   for (int ii = 0; ii < sDofInt_; ii++) {
+  //     ds[ii + d*sDofInt_] = vel[d];      
+  //   }
+  // }  
+  
+  slip_gf_->SetFromTrueDofs(slip_);  
+}
+*/
+
+/*  should be okay?
+void Tomboulides::updateSlipBC() {
+
+  // face coord system
+  Vector vel(dim_);
+  Vector uSlip(dim_);      
+  Vector normal(dim_);
+  Vector tangent(dim_);
+  normal = 0.0;
+  tangent = 0.0;
+
+  u_next_gf_->GetTrueDofs(u_vec_);
+  const auto du = u_vec_.Read();
+  auto ds = slip_.ReadWrite();  
+
+  // element-average velocity field
+  u_next_gf_->GetElementAverages(u_avg_gf_);   
+
+  // loop over all boundary elements
+  for (int bel = 0; bel < pmesh_.GetNBE(); bel++) {
+
+    // would need to make no_pen_bdr no_pen_bdr_, but can just do this for all boundaries
+    // if (no_pen_bdr[pmesh_.GetBdrAttribute(bel) - 1] == 0) continue;
+
+    ElementTransformation *Tr = pmesh_.GetBdrElementTransformation(bel);
+    const FiniteElement *feBE = vfes_.GetBE(bel); // just GetBE()?
+    int ndof = feBE->GetDof(); // need Size?
+    vfes_.GetBdrElementVDofs(bel, vdofs); // could be GetBdrElementDofs?
+
+    // Loop over the nodes of the boundary element
+    for (int inode = 0; inode < ndof; inode++) {
+
+      int iDof = vdofs(inode);
+      IntegrationPoint ip = feBE->GetNodes().IntPoint(iDof); // why is this needed?
+      Tr->SetSelection(iDof);
+
+      // Get the physical unit normal vector at this boundary node
+      CalcOrtho(Tr->Jacobian(), normal);
+      normal /= normal.Norml2();
+
+      // tangent
+      tangent[0] = normal[1];
+      tangent[1] = -normal[0];
+
+      // coord transformation matrix
+      DenseMatrix M(dim_, dim_);
+      for (int d = 0; d < dim_; d++) {
+        M(0, d) = normal[d];
+        M(1, d) = tangent[d];
+      }
+
+      // transform local velocity to slip-plane-normal coords
+      uSlip = 0.0;
+      for (int ii = 0; ii < dim_; ii++) {
+        for (int jj = 0; jj < dim_; jj++) {
+          uSlip[ii] = uSlip[ii] + M(ii,jj) * du[iDof + jj*sDofInt_];
+        }
+      }
+
+      // zero the wall-normal part (normal is 0-dir)
+      uSlip[0] = 0.0;
+
+      // transform back to global
+      vel = 0.0;
+      for (int ii = 0; ii < dim_; ii++) {
+        for (int jj = 0; jj < dim_; jj++) {
+          vel[ii] = vel[ii] + M(jj,ii) * uSlip[jj];
+        }
+      }
+      
+      // assign to vector      
+      for (int ic = 0; ic < dim_; ic++) {
+	ds[iDof + ic*sDofInt_] = vel[ic];
+      }
+    
+    }
+  }
+  
+  slip_gf_->SetFromTrueDofs(slip_);  
+}
+*/

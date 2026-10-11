@@ -67,6 +67,17 @@ void velBC_user(const Vector& x, double t, Vector& u) {
   u(2) = 0.0;
 }
 
+/// generic user-specified vel bc
+void velBC2D_user(const Vector& x, double t, Vector& u) {
+  double L = 330.0/200.0;
+  double Lh = 0.5*L;
+  double Umean = 34.6;
+  u(0) = 0.0;
+  u(1) = 0.0;
+  u(0) += Umean * (1.0 - std::pow((x[1]-Lh)/Lh, 20));
+  // u(0) += Umean * (1.0 - std::pow((x[1]/0.91-1),20)); 
+}
+
 /// generic user-specified temp ic
 double tempIC_user(const Vector& coords, double t) {
   double temp;
@@ -187,6 +198,8 @@ vfptr vel_bc(std::string type) {
     return vel_exact_pipe;
   } else if (type == "user") {
     return velBC_user;
+  } else if (type == "user2D") {
+    return velBC2D_user;    
   } else {
     grvy_printf(GRVY_ERROR, "Attempting to use unknown vel_bc");
     exit(ERROR);

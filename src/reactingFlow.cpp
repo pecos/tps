@@ -1312,10 +1312,9 @@ void ReactingFlow::initializeSelf() {
         }
 
       } else if (type == "interpolate") {
-        Array<int> inlet_attr(pmesh_->bdr_attributes.Max());
         temperature_bc_field_ = new GridFunctionCoefficient(extData_interface_->Tdata);
-
         if (!neumann_temp_) {
+          Array<int> inlet_attr(pmesh_->bdr_attributes.Max());	  
           inlet_attr = 0;
           inlet_attr[patch - 1] = 1;
           if (rank0_) {
@@ -1330,7 +1329,7 @@ void ReactingFlow::initializeSelf() {
           // field is read after this projection, if it does not satisfy
           // this BC, there will be a discrepancy (which will be
           // eliminated after the first step).
-          Tn_gf_.ProjectBdrCoefficient(*temperature_bc_field_, inlet_attr);
+	  //hc to neumann          Tn_gf_.ProjectBdrCoefficient(*temperature_bc_field_, inlet_attr);
         } else {
           if (rank0_) {
             std::cout << "Rx Flow: Setting zero Neumann temperature on patch = " << patch << std::endl;
@@ -1346,8 +1345,8 @@ void ReactingFlow::initializeSelf() {
           if (rank0_) {
             std::cout << "Rx Flow: Setting interpolated Dirichlet species on patch = " << patch << std::endl;
           }
-          AddSpecDirichletBC(species_bc_field_, inlet_attr);
-          Yn_gf_.ProjectBdrCoefficient(*species_bc_field_, inlet_attr);
+	  //hc to neumann          AddSpecDirichletBC(species_bc_field_, inlet_attr);
+	  //hc to neumann          Yn_gf_.ProjectBdrCoefficient(*species_bc_field_, inlet_attr);
         }
 
         // AddSpecDirichletBC(species_bc_field_, inlet_attr);
@@ -2400,6 +2399,7 @@ void ReactingFlow::temperatureStep() {
   jh_form_->Assemble();
   jh_form_->ParallelAssemble(jh_);
 
+  /*
   // this bit is to prevent joule heating bleed -> make more elegant and then move to separate routine
   ParGridFunction coordsDof(vfes_);
   pmesh_->GetNodes(coordsDof);
@@ -2423,6 +2423,7 @@ void ReactingFlow::temperatureStep() {
       djh[i] *= wgt;
     }
   }
+  */
 
   resT_ += jh_;
 
@@ -2785,7 +2786,7 @@ void ReactingFlow::speciesProduction() {
 
   // Vectors used in computing chemical sources at each point
   Vector n_sp;          // set to size nSpecies_ in computeNumberDensities
-  Vector kfwd;          // set to size nReactions_ in computeForwardRareCoeffs
+  Vector kfwd;          // set to size nReactions_ in computeForwardRateCoeffs
   Vector keq;           // set to size nReactions_ in computeEquilibriumConstants
   Vector progressRate;  // set to size nReactions_ in computeProgressRate
   Vector creationRate;  // set to size nSpecies_ in computeCreationRate
@@ -3304,23 +3305,33 @@ void ReactingFlow::updateDiffusivity() {
         double sig;
         transport_->ComputeElectricalConductivity(conservedState, sig);
         h_sig[i] = sig;
-
-        // this is hack to prevent heating in outflow tank
-        // double x, y, z, dist;
-        // double wgt;
-        // x = coordsDof(0 * sDofInt_ + i);
-        // y = coordsDof(1 * sDofInt_ + i);
-        // dist = x * x;
-        // if (dim_ == 3) {
-        //  z = coordsDof(2 * sDofInt_ + i);
-        //  dist += z * z;
-        //}
-        // dist = std::sqrt(dist);
-        // wgt = 1.0;
-        // if (dist > rCyl) wgt = 0.0;
-        // h_sig[i] = wgt * sig;
       }
     }
+
+    // HERE: artificially set sigma to zero outside of torch
+    // much simpler than mucking with joule_heating_ in qmsa solver
+    {
+      ParGridFunction coordsDof(vfes_);
+      pmesh_->GetNodes(coordsDof);
+      double rCyl = 0.029;
+      double* d_sigma = sigma_.HostReadWrite();  
+    
+      for (int i = 0; i < sDofInt_; i++) {
+        double x, z, dist;
+        double wgt;
+        x = coordsDof(0 * sDofInt_ + i);
+        // y = coordsDof(1 * sDofInt_ + i);
+        dist = x * x;
+        if (dim_ == 3) {
+          z = coordsDof(2 * sDofInt_ + i);
+          dist += z * z;
+        }
+        dist = std::sqrt(dist);
+        wgt = 1.0;
+        if (dist > rCyl) wgt = 0.0;
+        d_sigma[i] *= wgt;
+      }
+    }    
 
     sigma_gf_.SetFromTrueDofs(sigma_);
   }
@@ -3550,6 +3561,7 @@ void ReactingFlow::computeQtTO() {
   jh_form_->Assemble();
   jh_form_->ParallelAssemble(jh_);
 
+  /*
   // this bit is to prevent joule heating bleed -> make more elegant and then move to separate routine
   ParGridFunction coordsDof(vfes_);
   pmesh_->GetNodes(coordsDof);
@@ -3573,6 +3585,7 @@ void ReactingFlow::computeQtTO() {
       djh[i] *= wgt;
     }
   }
+  */
 
   tmpR0_ -= jh_;
   // rhsqt_jh_.SetFromTrueDofs(jh_);

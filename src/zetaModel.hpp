@@ -106,6 +106,9 @@ class ZetaModel : public TurbModelBase {
   // alternative f-formulation
   bool robust_ = false;
 
+  // alternative tdr-formulation
+  bool tdrNew_ = false;
+  
   // Linear-solver-related options
   int pl_solve_ = 0;
   int max_iter_;  // = 2000;
@@ -168,6 +171,7 @@ class ZetaModel : public TurbModelBase {
 
   // Fields
   ParGridFunction rhoDt_gf_;
+  ParGridFunction rhoDe_gf_;  
 
   /// fluid density
   // ParGridFunction *rho_gf_ = nullptr;
@@ -265,6 +269,8 @@ class ZetaModel : public TurbModelBase {
   double Ce1_;         // function of local zeta
   double C3_ = 0.075;  // tune
   double C4_ = 1.28;   // tune
+  // double Cde_ = 1.0e3; // new TDR formulation
+  double Cde_ = 1.0e2;
   double inlet_scale_;
 
   ParGridFunction res_gf_;
@@ -386,7 +392,8 @@ class ZetaModel : public TurbModelBase {
   ScalarMatrixProductCoefficient* supg_coeff_ = nullptr;
 
   GridFunctionCoefficient* f_destruction_coeff_ = nullptr;
-
+  GridFunctionCoefficient* tdrNewDestruction_coeff_ = nullptr;
+  
   /// operators and solvers
   ParBilinearForm* As_form_ = nullptr;
   ParBilinearForm* Ms_form_ = nullptr;
@@ -465,6 +472,7 @@ class ZetaModel : public TurbModelBase {
   void initializeViz(ParaViewDataCollection& pvdc) final;
   void tkeStep();
   void tdrStep();
+  void tdrStepNew();  
   void zetaStep();
   void v2Step();
   void fStep();

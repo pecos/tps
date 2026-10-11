@@ -125,6 +125,7 @@ class GeometricSponge : public SpongeBase {
 
   geomUniform uniform;
   geomPlane plane;
+  geomPlane plane2;  
   geomCylinder cylinder;
   geomAnnulus annulus;
 
@@ -152,6 +153,7 @@ class GeometricSponge : public SpongeBase {
 
   void spongeUniform(double& wgt);
   void spongePlane(double* x, double& wgt);
+  void spongePlane2(double* x, double& wgt);  
   void spongeCylinder(double* x, double& wgt);
   void spongeAnnulus(double* x, double& wgt);
 

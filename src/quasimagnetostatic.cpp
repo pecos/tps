@@ -222,6 +222,10 @@ void QuasiMagnetostaticSolver3D::initialize() {
 
   joule_heating_ = new ParGridFunction(jh_space_);
   *joule_heating_ = 0.0;
+  
+  // jhRegion_ = new ParGridFunction(jh_space_);
+  // *jhRegion_ = 1.0;
+  
   if (rank0_) std::cout << "QM3D initialize okay..." << endl;
 }
 
@@ -326,9 +330,9 @@ void QuasiMagnetostaticSolver3D::parseSolverOptions() {
 
   tpsP_->getInput("em/order", em_opts_.order, 1);
   tpsP_->getInput("em/ref_levels", em_opts_.ref_levels, 0);
-  tpsP_->getInput("em/max_iter", em_opts_.max_iter, 100);
+  tpsP_->getInput("em/max_iter", em_opts_.max_iter, 5000);
   tpsP_->getInput("em/rtol", em_opts_.rtol, 1.0e-6);
-  tpsP_->getInput("em/atol", em_opts_.atol, 1.0e-10);
+  tpsP_->getInput("em/atol", em_opts_.atol, 1.0e-8);
   tpsP_->getInput("em/preconditioner_background_sigma", em_opts_.preconditioner_background_sigma, -1.0);
   tpsP_->getInput("em/evaluate_magnetic_field", em_opts_.evaluate_magnetic_field, true);
   tpsP_->getInput("em/nBy", em_opts_.nBy, 0);
@@ -533,6 +537,7 @@ void QuasiMagnetostaticSolver3D::solveStep() {
     paraview_dc.RegisterField("magEfield_real", this->Ereal_);
     paraview_dc.RegisterField("magEfield_imag", this->Eimag_);
     paraview_dc.RegisterField("joule_heating", joule_heating_);
+    // paraview_dc.RegisterField("jh-region", jhRegion_);    
 
     if (em_opts_.evaluate_magnetic_field) {
       paraview_dc.RegisterField("magnfield_real", Breal_);
@@ -699,8 +704,9 @@ double QuasiMagnetostaticSolver3D::elementJouleHeating(const FiniteElement& el, 
     double qpcontrib = soln[0];
 
     const double wt = ip.weight * Tr.Weight();
-    // elem_jh += qpcontrib * wt;
+    elem_jh += qpcontrib * wt;
 
+    /*
     // HERE
     // need to modify here so that joule heating is only IN torch
     // this is a problem-specific hack (HACK)
@@ -712,13 +718,15 @@ double QuasiMagnetostaticSolver3D::elementJouleHeating(const FiniteElement& el, 
     x = coords[0];
     // unused, but if we need it later... y = coords[1];
     dist = x * x;
-    if (dim_ == Tr.GetSpaceDim()) {
+    // if (dim_ == Tr.GetSpaceDim()) {
+    if (dim_ == 3) {
       z = coords[2];
       dist += z * z;
     }
     dist = std::sqrt(dist);
     if (dist > rCyl) wgt = 0.0;
     elem_jh += qpcontrib * wt * wgt;
+    */
   }
 
   return elem_jh;
@@ -1105,6 +1113,8 @@ void QuasiMagnetostaticSolverAxiSym::solveStep() {
   tmp2 *= (*plasma_conductivity_);
   tmp2 *= 2.0 * omega2;
 
+  // joule_heating is grid funtion and tmp2 is a vector,
+  // this shouldnt work, but atheta_real is also a grid function
   *joule_heating_ = tmp2;
 
   if (this->storeE_) {

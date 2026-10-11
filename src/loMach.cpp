@@ -183,7 +183,7 @@ void LoMachSolver::initialize() {
     thermo_ =
         new CaloricallyPerfectThermoChem(pmesh_, &loMach_opts_, temporal_coeff_, (meshData_->getGridScale()), tpsP_);
   } else if (loMach_opts_.thermo_solver == "lte-thermo-chem") {
-    thermo_ = new LteThermoChem(pmesh_, &loMach_opts_, temporal_coeff_, meshData_->getGridScale(), tpsP_);
+    thermo_ = new LteThermoChem(pmesh_, &loMach_opts_, temporal_coeff_, (meshData_->getGridScale()), tpsP_);
   } else if (loMach_opts_.thermo_solver == "reacting-flow") {
     thermo_ = new ReactingFlow(pmesh_, &loMach_opts_, temporal_coeff_, (meshData_->getGridScale()), tpsP_);
   } else {
@@ -709,9 +709,9 @@ void LoMachSolver::SetTimeIntegrationCoefficients(int step) {
     temporal_coeff_.ab2 = 0.0;
     temporal_coeff_.ab3 = 0.0;
   } else if (step >= 1 && bdf_order == 2) {
-    temporal_coeff_.bd0 = (1.0 + 2.0 * rho1) / (1.0 + rho1);
-    temporal_coeff_.bd1 = -(1.0 + rho1);
-    temporal_coeff_.bd2 = pow(rho1, 2.0) / (1.0 + rho1);
+    temporal_coeff_.bd0 = (1.0 + 2.0 * rho1) / (1.0 + rho1); // (1+2*1) / (1+1) = 3/2
+    temporal_coeff_.bd1 = -(1.0 + rho1); // -(1+1) = -2
+    temporal_coeff_.bd2 = pow(rho1, 2.0) / (1.0 + rho1); // 1/(1+1) = 1/2
     temporal_coeff_.bd3 = 0.0;
     temporal_coeff_.ab1 = 1.0 + rho1;
     temporal_coeff_.ab2 = -rho1;
