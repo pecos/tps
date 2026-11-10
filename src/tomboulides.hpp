@@ -150,19 +150,19 @@ class Tomboulides final : public FlowBase {
   double default_atol_ = 1e-12;
 
   int pressure_solve_pl_ = 0;
-  int pressure_solve_max_iter_;
-  double pressure_solve_rtol_;
-  double pressure_solve_atol_;
+  int pressure_solve_max_iter_ = 1000;
+  double pressure_solve_rtol_ = 1e-10;
+  double pressure_solve_atol_ = 1e-12;
 
   int mass_inverse_pl_ = 0;
-  int mass_inverse_max_iter_;
-  double mass_inverse_rtol_;
-  double mass_inverse_atol_;
+  int mass_inverse_max_iter_ = 1000;
+  double mass_inverse_rtol_ = 1e-10;
+  double mass_inverse_atol_ = 1e-12;
 
   int hsolve_pl_ = 0;
-  int hsolve_max_iter_;
-  double hsolve_rtol_;
-  double hsolve_atol_;
+  int hsolve_max_iter_ = 1000;
+  double hsolve_rtol_ = 1e-10;
+  double hsolve_atol_ = 1e-12;
 
   // To use "numerical integration", quadrature rule must persist
   mfem::IntegrationRules gll_rules;
@@ -184,12 +184,53 @@ class Tomboulides final : public FlowBase {
   const temporalSchemeCoefficients& coeff_;
 
   // streamwise-stabilization
-  bool sw_stab_;
-  double Reh_factor_, Reh_offset_;
+  bool sw_stab_ = false;
+  double Reh_factor_ = 0.5;
+  double Reh_offset_ = 1.0;
 
-  bool slip_exist_ = false;  
-  bool disable_qt_;
+  bool slip_exist_ = false;
+  bool disable_qt_ = false;
 
+  // Pressure-Poisson rhs in integrated-by-parts form: (F, grad phi) instead of
+  // -(div F, phi) + <F.n, phi>.  Old path kept for A/B comparison.
+  bool ibp_poisson_rhs_ = true;
+
+  // Post-solve pressure filter (interpolate p to porder and back).  This
+  // breaks the projection (div u != Q); off by default, testing only.
+  bool filter_pressure_ = false;
+
+  // grad-div stabilization:  gamma (div u - Q, div v) added to the Helmholtz solve
+  double gamma_gd_ = 0.0;  // 0 = off
+
+  // Taylor-Hood: velocity order p, pressure order p-1 (pressure lives in pfes_)
+  bool taylor_hood_ = false;
+
+  // Time-splitting scheme.
+  //   false: Tomboulides velocity correction (Poisson, then Helmholtz) -- default
+  //   true : incremental pressure correction (Helmholtz with p^n, then projection)
+  bool pressure_correction_ = false;
+  // Projection operator for pressure correction:
+  //   true : discrete  A = B0 M_rho^{-1} B0^T  (exact weak div u = Q; Taylor-Hood only)
+  //   false: continuous variable-density Laplacian (approximate; any order)
+  bool pc_discrete_ = true;
+  // Rotational pressure update  p += phi - mu (div u* - Q)
+  bool pc_rotational_ = true;
+
+  // Navier-slip walls (Nitsche).  NB: Hv_form_ keeps pointers to the attr
+  // markers, so nslip_walls_ must not be resized after initializeOperators().
+  struct NavierSlipWall_T {
+    mfem::Array<int> attr;
+    double K = 0.4;       // target slip fraction parameter at a resolved singularity
+    double Uref = 0.0;    // reference (inlet) velocity
+    double href = -1.0;   // reference wall-normal resolution h_n/p (<= 0: min over this wall)
+    double eta0 = 10.0;   // Nitsche penalty, eta = eta0 p^2
+  };
+  std::vector<NavierSlipWall_T> nslip_walls_;
+  mfem::Array<int> nslip_attr_;     // union of navier-slip wall markers
+  mfem::Array<int> vel_flux_attr_;  // vel_ess_attr_ + navier-slip walls (F.n data, non-IBP Poisson rhs)
+  double slip_relax_ = 0.5;         // time relaxation of the lagged |S|
+  bool Smag_init_ = false;
+  
   StopWatch sw_press_, sw_helm_;
 
   std::string ic_string_;
@@ -233,7 +274,8 @@ class Tomboulides final : public FlowBase {
   mfem::ParGridFunction* gradV_gf_ = nullptr;
   mfem::ParGridFunction* gradW_gf_ = nullptr;
   mfem::ParGridFunction* gradS_gf_ = nullptr;
-  mfem::ParGridFunction* divu_gf_ = nullptr;  
+  mfem::ParGridFunction* divu_gf_ = nullptr;
+  mfem::ParGridFunction* divp_gf_ = nullptr;  // div u - Q in pres_fes_ (copied to divu_gf_ for viz)
   // mfem::ParGridFunction *buffer_uInlet_ = nullptr;
   mfem::VectorGridFunctionCoefficient* velocity_field_ = nullptr;
   mfem::GridFunctionCoefficient* swirl_field_ = nullptr;
@@ -245,10 +287,12 @@ class Tomboulides final : public FlowBase {
   /// Pressure FEM objects and fields
   mfem::FiniteElementCollection* pfec_ = nullptr;
   mfem::ParFiniteElementSpace* pfes_ = nullptr;
+  mfem::ParFiniteElementSpace* pres_fes_ = nullptr;  // non-owning: pfes_ (Taylor-Hood) or sfes_ (equal order)
   mfem::ParGridFunction* p_gf_ = nullptr;
   mfem::ParGridFunction* pFilter_gf_ = nullptr;  
   mfem::ParGridFunction* iorho_gf_ = nullptr;
-  mfem::ParGridFunction* resp_gf_ = nullptr;
+  mfem::ParGridFunction* resp_gf_ = nullptr;   // pressure-Poisson rhs (pres_fes_)
+  mfem::ParGridFunction* sresp_gf_ = nullptr;  // swirl Helmholtz rhs (sfes_)
   mfem::ParGridFunction* pp_div_rad_comp_gf_ = nullptr;
 
   mfem::ParGridFunction* gridScale_gf_ = nullptr;
@@ -321,6 +365,14 @@ class Tomboulides final : public FlowBase {
   mfem::ScalarMatrixProductCoefficient* supg_coeff_ = nullptr;
   mfem::GridFunctionCoefficient* visc_coeff_ = nullptr;
 
+  mfem::ConstantCoefficient* graddiv_coeff_ = nullptr;
+  mfem::ConstantCoefficient* graddiv_zero_coeff_ = nullptr;
+
+  // pressure-correction: rotational term mu (div u* - Q)
+  mfem::DivergenceGridFunctionCoefficient* pc_div_coeff_ = nullptr;
+  mfem::SumCoefficient* pc_divQ_coeff_ = nullptr;
+  mfem::ProductCoefficient* pc_rot_coeff_ = nullptr;
+  
   // mfem "form" objects used to create operators
   mfem::ParBilinearForm* L_iorho_form_ = nullptr;  // \int (1/\rho) \nabla \phi_i \cdot \nabla \phi_j
   // mfem::ParMixedBilinearForm* L_iorho_form_ = nullptr;  
@@ -330,7 +382,8 @@ class Tomboulides final : public FlowBase {
   mfem::ParBilinearForm* Mv_form_ = nullptr;       // mass matrix = \int \vphi_i \cdot \vphi_j
   mfem::ParMixedBilinearForm* D_form_ = nullptr;   // divergence = \int \phi_i \nabla \cdot \vphi_j
   mfem::ParMixedBilinearForm* G_form_ = nullptr;   // gradient = \int \vphi_i \cdot \nabla \phi_j
-  mfem::ParMixedBilinearForm* Gp_form_ = nullptr; 
+  mfem::ParMixedBilinearForm* Gp_form_ = nullptr;   // \int \vphi_i \cdot \nabla \psi_j  (psi in pres_fes_)
+  mfem::ParMixedBilinearForm* Mqp_form_ = nullptr;  // \int \psi_i \phi_j  (phi in sfes_, psi in pres_fes_)
   mfem::ParBilinearForm* Mv_rho_form_ = nullptr;   // mass matrix (density weighted) = \int \rho \vphi_i \cdot \vphi_j
   mfem::ParBilinearForm* Hv_form_ = nullptr;
   mfem::ParLinearForm* pp_div_bdr_form_ = nullptr;
@@ -345,6 +398,9 @@ class Tomboulides final : public FlowBase {
   mfem::ParBilinearForm* As_form_ = nullptr;
   mfem::ParLinearForm* rho_ur_ut_form_ = nullptr;
   mfem::ParLinearForm* swirl_var_viscosity_form_ = nullptr;
+  mfem::ParLinearForm* divu_axi_form_ = nullptr;  // \int \psi u_r (axisym divergence diagnostic, pres_fes_)
+  mfem::ParMixedBilinearForm* Dp_form_ = nullptr;  // \int \psi_i \nabla \cdot \vphi_j  (psi in pres_fes_)
+  mfem::ParLinearForm* pc_rot_form_ = nullptr;     // \int \psi mu (div u* - Q)
 
   // streamwise stability
   mfem::ParBilinearForm* Mv_stab_form_ = nullptr;
@@ -356,7 +412,9 @@ class Tomboulides final : public FlowBase {
   mfem::OperatorHandle Mv_rho_op_;
   mfem::OperatorHandle D_op_;
   mfem::OperatorHandle G_op_;
-  mfem::OperatorHandle Gp_op_;  
+  mfem::OperatorHandle Gp_op_;
+  mfem::OperatorHandle Mqp_op_;
+  mfem::OperatorHandle Dp_op_;
   mfem::OperatorHandle Hv_op_;
   mfem::OperatorHandle Ms_rho_op_;
   mfem::OperatorHandle Hs_op_;
@@ -383,6 +441,13 @@ class Tomboulides final : public FlowBase {
   mfem::Solver* Hs_inv_pc_ = nullptr;
   mfem::CGSolver* Hs_inv_ = nullptr;
 
+  // pressure-correction projection
+  mfem::HypreParMatrix* pc_B0_ = nullptr;  // Dp with Dirichlet-velocity columns eliminated
+  mfem::ParBilinearForm* Mv_rho_hrz_form_ = nullptr;  // HRZ-lumped rho velocity mass (projection)
+  mfem::HypreParMatrix* pc_A_ = nullptr;   // B0 M_rho^{-1} B0^T, pressure-Dirichlet rows/cols eliminated
+  mfem::HypreParMatrix* pc_Ae_ = nullptr;  // eliminated part of pc_A_
+  mfem::CGSolver* pc_inv_ = nullptr;
+
   // Vectors
   mfem::Vector forcing_vec_;
   mfem::Vector u_vec_;
@@ -397,7 +462,8 @@ class Tomboulides final : public FlowBase {
   mfem::Vector pp_div_vec_;
   mfem::Vector pp_div_bdr_vec_;
   mfem::Vector u_bdr_vec_;
-  mfem::Vector resp_vec_;
+  mfem::Vector resp_vec_;   // pressure-Poisson rhs (pres_fes_ true dofs)
+  mfem::Vector sresp_vec_;  // swirl Helmholtz rhs (sfes_ true dofs)
   mfem::Vector p_vec_;
   mfem::Vector resu_vec_;
   mfem::Vector tmpR0_;
@@ -422,6 +488,19 @@ class Tomboulides final : public FlowBase {
 
   mfem::Vector tmpR0b_;
   mfem::Vector swDiff_vec_;
+  mfem::Vector Mp_lumped_vec_;  // HRZ-lumped pressure-space mass (diagnostic, rotational update)
+  mfem::Vector divp_vec_;       // weak (div u - Q) in pres_fes_
+  mfem::Vector tmpP_;           // pres_fes_ scratch
+
+  // pressure-correction
+  mfem::ParGridFunction* phi_gf_ = nullptr;  // pressure increment (pres_fes_)
+
+  // lagged strain-rate magnitude |S| = sqrt(2 S:S) for the Navier-slip length
+  mfem::ParGridFunction* Smag_gf_ = nullptr;
+  mfem::GridFunctionCoefficient* Smag_coeff_ = nullptr;
+  mfem::Vector Smag_vec_;
+  mfem::Vector phi_vec_;
+  mfem::Vector mrho_lumped_vec_;  // HRZ-lumped rho-weighted velocity mass (vfes_ true dofs)
 
   // miscellaneous
   double volume_;
@@ -438,6 +517,13 @@ class Tomboulides final : public FlowBase {
    * @brief Update total viscosity using latest inputs
    */
   void updateTotalViscosity();
+
+  /**
+   * @brief Nodal projector (I - n n^T) at Navier-slip wall nodes (zero at
+   * corners between differently oriented slip walls), identity elsewhere.
+   * Caller owns the returned matrix.
+   */
+  mfem::HypreParMatrix* buildNavierSlipProjector();
 
  public:
   /// Constructor

@@ -378,9 +378,11 @@ void QuasiMagnetostaticSolver3D::solveEnd() { return; }
 void QuasiMagnetostaticSolver3D::solveStep() {
   bool verbose = rank0_;
   if (verbose) grvy_printf(ginfo, "Solving the quasi-magnetostatic system for A (magnetic vector potential).\n");
+  // if (verbose) grvy_printf(ginfo, "pre-pre 0. \n");  
 
   assert(operator_initialized_ && current_initialized_);
-
+  // if (verbose) grvy_printf(ginfo, "pre-pre 1. \n");
+  
   // Solve for the magnetic vector potential and magnetic field in 4 steps
 
   // 0) Set up block operators for the QMS system
@@ -398,36 +400,45 @@ void QuasiMagnetostaticSolver3D::solveStep() {
 
   Aimag_ = new ParGridFunction(Aspace_);
   *Aimag_ = 0.0;
+  // if (verbose) grvy_printf(ginfo, "pre-pre 2. \n");  
 
   Areal_->ParallelAssemble(Avec.GetBlock(0));
+  // if (verbose) grvy_printf(ginfo, "pre-pre 3. \n");  
   Aimag_->ParallelAssemble(Avec.GetBlock(1));
+  // if (verbose) grvy_printf(ginfo, "pre-pre 4. \n");
 
   // NB: Driving current assumed to have *only* real content
   r_->ParallelAssemble(rhs.GetBlock(0));
   rhs.GetBlock(1) = 0.0;
+  //if (verbose) grvy_printf(ginfo, "Pre 1.\n");  
 
   // Set up block operator
   OperatorPtr Kdiag;
   K_->FormSystemMatrix(ess_bdr_tdofs_, Kdiag);
   K_->EliminateVDofsInRHS(ess_bdr_tdofs_, Avec.GetBlock(0), rhs.GetBlock(0));
   K_->EliminateVDofsInRHS(ess_bdr_tdofs_, Avec.GetBlock(1), rhs.GetBlock(1));
+  //if (verbose) grvy_printf(ginfo, "Pre 2.\n");
 
   plasma_conductivity_coef_->SetGridFunction(plasma_conductivity_);
 
   const double mu0_omega = em_opts_.mu0 * em_opts_.current_frequency * 2 * M_PI;
   ProductCoefficient mu_sigma_omega(mu0_omega, *plasma_conductivity_coef_);
+  //if (verbose) grvy_printf(ginfo, "Pre 3.\n");  
 
   std::unique_ptr<ParBilinearForm> Kconductivity(new ParBilinearForm(Aspace_));
   Kconductivity->AddDomainIntegrator(new VectorFEMassIntegrator(mu_sigma_omega));
   Kconductivity->Assemble();
+  //if (verbose) grvy_printf(ginfo, "Pre 3.\n");  
 
   OperatorPtr Koffd;
   Kconductivity->FormSystemMatrix(ess_bdr_tdofs_, Koffd);
+  if (verbose) grvy_printf(ginfo, "Pre 4.\n");
 
   HypreParMatrix* Kdiag_mat = Kdiag.As<HypreParMatrix>();
   HypreParMatrix* Koffd_mat = Koffd.As<HypreParMatrix>();
 
   Koffd_mat->EliminateRows(ess_bdr_tdofs_);
+  //if (verbose) grvy_printf(ginfo, "Pre 5.\n");  
 
   std::unique_ptr<BlockOperator> qms(new BlockOperator(offsets_));
 
@@ -435,11 +446,13 @@ void QuasiMagnetostaticSolver3D::solveStep() {
   qms->SetBlock(0, 1, Koffd_mat, -1);
   qms->SetBlock(1, 0, Koffd_mat);
   qms->SetBlock(1, 1, Kdiag_mat);
+  //if (verbose) grvy_printf(ginfo, "Pre 6.\n");  
 
   // preconditioner
   std::unique_ptr<ParBilinearForm> Kpre(new ParBilinearForm(Aspace_));
   Kpre->AddDomainIntegrator(new CurlCurlIntegrator);
   Kpre->AddDomainIntegrator(new VectorFEMassIntegrator(mu_sigma_omega));
+  //if (verbose) grvy_printf(ginfo, "Pre 7.\n");  
 
   bool preconditioner_spd = false;
   if (em_opts_.preconditioner_background_sigma > 0) {
@@ -448,15 +461,20 @@ void QuasiMagnetostaticSolver3D::solveStep() {
     preconditioner_spd = true;
   }
   Kpre->Assemble();
+  //if (verbose) grvy_printf(ginfo, "Pre 8.\n");
 
   OperatorPtr Kpre_op;
   Kpre->FormSystemMatrix(ess_bdr_tdofs_, Kpre_op);
+  //if (verbose) grvy_printf(ginfo, "Pre 9.\n");  
 
+  //if (verbose) grvy_printf(ginfo, " here we go... \n");
   std::unique_ptr<HypreAMS> Paar(new HypreAMS(*Kpre_op.As<HypreParMatrix>(), Aspace_));
+  //if (verbose) grvy_printf(ginfo, " ... okay 1\n");  
   Paar->iterative_mode = false;
   if (!preconditioner_spd) {
     Paar->SetSingularProblem();
   }
+  //if (verbose) grvy_printf(ginfo, " ... okay 2\n");
 
   std::unique_ptr<Operator> Paai(new ScaledOperator(Paar.get(), -1.0));
 
@@ -468,6 +486,7 @@ void QuasiMagnetostaticSolver3D::solveStep() {
   //    vector potential using operators set up by Initialize() and
   //    InitializeCurrent() fcns
   FGMRESSolver solver(tpsP_->getTPSCommWorld());
+  //if (verbose) grvy_printf(ginfo, " ... okay 3\n");    
 
   solver.SetPreconditioner(BDP);
   solver.SetOperator(*qms);
@@ -1014,6 +1033,7 @@ void QuasiMagnetostaticSolverAxiSym::solveStep() {
   if (verbose) grvy_printf(ginfo, "Solving the axisymmetric quasi-magnetostatic system.\n");
 
   assert(operator_initialized_ && current_initialized_);
+  //if (verbose) grvy_printf(ginfo, "okay 1.\n");  
 
   // Set up block soln and rhs
   BlockVector Atheta_vec(offsets_), rhs_vec(offsets_);
@@ -1026,6 +1046,7 @@ void QuasiMagnetostaticSolverAxiSym::solveStep() {
 
   Atheta_real_->ParallelAssemble(Atheta_vec.GetBlock(0));
   Atheta_imag_->ParallelAssemble(Atheta_vec.GetBlock(1));
+  //if (verbose) grvy_printf(ginfo, "okay 2.\n");    
 
   // NB: Have assumed that driving current has only REAL content
   r_->ParallelAssemble(rhs_vec.GetBlock(0));
@@ -1036,6 +1057,7 @@ void QuasiMagnetostaticSolverAxiSym::solveStep() {
   K_->FormSystemMatrix(ess_bdr_tdofs_, Kdiag);
   K_->EliminateVDofsInRHS(ess_bdr_tdofs_, Atheta_vec.GetBlock(0), rhs_vec.GetBlock(0));
   K_->EliminateVDofsInRHS(ess_bdr_tdofs_, Atheta_vec.GetBlock(1), rhs_vec.GetBlock(1));
+  //if (verbose) grvy_printf(ginfo, "okay 3.\n");    
 
   plasma_conductivity_coef_->SetGridFunction(plasma_conductivity_);
 
@@ -1043,18 +1065,22 @@ void QuasiMagnetostaticSolverAxiSym::solveStep() {
   const double mu0_omega = em_opts_.mu0 * em_opts_.current_frequency * 2 * M_PI;
   ProductCoefficient temp_coef(mu0_omega, *plasma_conductivity_coef_);
   ProductCoefficient mu_sigma_omega(temp_coef, radius_coeff);
+  //if (verbose) grvy_printf(ginfo, "okay 4.\n");  
 
   std::unique_ptr<ParBilinearForm> Kconductivity(new ParBilinearForm(Atheta_space_));
   Kconductivity->AddDomainIntegrator(new MassIntegrator(mu_sigma_omega));
   Kconductivity->Assemble();
+  //if (verbose) grvy_printf(ginfo, "okay 5.\n");    
 
   OperatorPtr Koffd;
   Kconductivity->FormSystemMatrix(ess_bdr_tdofs_, Koffd);
+  //if (verbose) grvy_printf(ginfo, "okay 6.\n");    
 
   HypreParMatrix* Kdiag_mat = Kdiag.As<HypreParMatrix>();
   HypreParMatrix* Koffd_mat = Koffd.As<HypreParMatrix>();
 
   Koffd_mat->EliminateRows(ess_bdr_tdofs_);
+  //if (verbose) grvy_printf(ginfo, "okay 7.\n");    
 
   std::unique_ptr<BlockOperator> qms(new BlockOperator(offsets_));
 
@@ -1065,37 +1091,51 @@ void QuasiMagnetostaticSolverAxiSym::solveStep() {
 
   // Set up block preconditioner
   FunctionCoefficient one_over_radius_coeff(oneOverRadius);
+  //if (verbose) grvy_printf(ginfo, "okay 8.\n");    
 
   std::unique_ptr<ParBilinearForm> Kpre(new ParBilinearForm(Atheta_space_));
   Kpre->AddDomainIntegrator(new MassIntegrator(mu_sigma_omega));
   Kpre->AddDomainIntegrator(new DiffusionIntegrator(radius_coeff));
   Kpre->AddDomainIntegrator(new MassIntegrator(one_over_radius_coeff));
   Kpre->Assemble();
+  //if (verbose) grvy_printf(ginfo, "okay 9.\n");    
 
   OperatorPtr KpreOp;
   Kpre->FormSystemMatrix(ess_bdr_tdofs_, KpreOp);
-
+  //if (verbose) grvy_printf(ginfo, "okay 10.\n");  
+  
+  // my_hypre_solver.SetErrorMode(HypreSolver::IGNORE_HYPRE_ERRORS);
   std::unique_ptr<HypreBoomerAMG> prec(new HypreBoomerAMG(*KpreOp.As<HypreParMatrix>()));
   prec->SetPrintLevel(em_opts_.print_level);
+  //if (verbose) grvy_printf(ginfo, "okay 11.\n");
+  prec->SetErrorMode(HypreSolver::IGNORE_HYPRE_ERRORS);  
 
   BlockDiagonalPreconditioner BDP(offsets_);
   BDP.SetDiagonalBlock(0, prec.get());
   BDP.SetDiagonalBlock(1, prec.get());
+  //if (verbose) grvy_printf(ginfo, "okay 12.\n");    
 
   FGMRESSolver solver(tpsP_->getTPSCommWorld());
+  //if (verbose) grvy_printf(ginfo, "okay 13.\n");    
 
   solver.SetPreconditioner(BDP);
+  //if (verbose) grvy_printf(ginfo, "okay 14.\n");      
   solver.SetOperator(*qms);
+  //if (verbose) grvy_printf(ginfo, "okay 15.\n");
 
   solver.SetRelTol(em_opts_.rtol);
   solver.SetAbsTol(em_opts_.atol);
   solver.SetMaxIter(em_opts_.max_iter);
   solver.SetPrintLevel(em_opts_.print_level);
+  //if (verbose) grvy_printf(ginfo, "okay 16.\n");  
 
+  // solver.SetErrorMode(HypreSolver::IGNORE_HYPRE_ERRORS);
   solver.Mult(rhs_vec, Atheta_vec);
+  //if (verbose) grvy_printf(ginfo, "okay 17.\n");    
 
   Atheta_real_->Distribute(&(Atheta_vec.GetBlock(0)));
   Atheta_imag_->Distribute(&(Atheta_vec.GetBlock(1)));
+  //if (verbose) grvy_printf(ginfo, "okay 18.\n");  
 
   // TODO(trevilo): Compute B field (maybe... we only need it for validation comparisons)
 

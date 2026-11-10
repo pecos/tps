@@ -1,3 +1,4 @@
+
 // -----------------------------------------------------------------------------------bl-
 // BSD 3-Clause License
 //
@@ -76,7 +77,7 @@ bool slurm_job_almost_done_mpi(MPI_Comm comm, int threshold) {
   }
 
   int64_t secsRemaining;
-  if (rank == 0) secsRemaining = slurm_get_rem_time(atoi(SLURM_JOB_ID));
+  //  if (rank == 0) secsRemaining = slurm_get_rem_time(atoi(SLURM_JOB_ID));
 
   MPI_Bcast(&secsRemaining, 1, MPI_LONG, 0, comm);
 
