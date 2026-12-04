@@ -195,6 +195,8 @@ class LoMachSolver : public TPS::PlasmaSolver {
   // Timers.
   StopWatch sw_setup_, sw_step_, sw_turb_, sw_thermChem_, sw_flow_, sw_press_;
   double tlast_;
+  // per-component timing snapshots (for the timing-frequency report)
+  double tlast_flow_ = 0.0, tlast_thermo_ = 0.0, tlast_turb_ = 0.0;
 
   // I/O helpers
   ParaViewDataCollection* pvdc_ = nullptr;  // visualization

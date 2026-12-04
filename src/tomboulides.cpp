@@ -34,6 +34,16 @@
 
 #include <mfem/general/forall.hpp>
 
+#include <unistd.h>
+
+#include <algorithm>
+#include <fstream>
+#include <iomanip>
+#if defined(__SSE__) || defined(__x86_64__)
+#include <pmmintrin.h>
+#include <xmmintrin.h>
+#endif
+
 #include "algebraicSubgridModels.hpp"
 #include "cases.hpp"
 #include "externalData_base.hpp"
@@ -304,6 +314,18 @@ Tomboulides::Tomboulides(mfem::ParMesh* pmesh, int vorder, int porder, temporalS
     tpsP_->getInput("loMach/tomboulides/disable-qt", disable_qt_, false);
 
     tps->getInput("loMach/tomboulides/iorho_gf", use_iorho_gf_, false);
+
+    // Diagnostic: flush denormals to zero (tests whether subnormal arithmetic causes slowdown)
+    tps->getInput("loMach/tomboulides/flush-denormals", flush_denormals_, false);
+    if (flush_denormals_) {
+#if defined(__SSE__) || defined(__x86_64__)
+      _MM_SET_FLUSH_ZERO_MODE(_MM_FLUSH_ZERO_ON);
+      _MM_SET_DENORMALS_ZERO_MODE(_MM_DENORMALS_ZERO_ON);
+      if (rank0_) std::cout << "Tomboulides: flush-denormals enabled (FTZ/DAZ)" << std::endl;
+#else
+      if (rank0_) std::cout << "Tomboulides: flush-denormals not supported on this architecture" << std::endl;
+#endif
+    }
 
     // pressure-Poisson rhs form and (debug-only) pressure filter
     tps->getInput("loMach/tomboulides/ibp-poisson-rhs", ibp_poisson_rhs_, true);
@@ -2205,6 +2227,8 @@ void Tomboulides::step() {
   const double time = coeff_.time;
   const double dt = coeff_.dt;
 
+  const double t_step0 = MPI_Wtime();
+
   // Ensure u_vec_ consistent with u_curr_gf_
   u_curr_gf_->GetTrueDofs(u_vec_);
 
@@ -2225,6 +2249,7 @@ void Tomboulides::step() {
 
   // Update the variable coefficient Laplacian to account for change
   // in density
+  const double t_rebuild0 = MPI_Wtime();
   Array<int> empty;  
   sw_press_.Start();
   L_iorho_form_->Update();
@@ -2288,6 +2313,7 @@ void Tomboulides::step() {
   Hv_inv_->SetOperator(*Hv_op_);
 
   sw_helm_.Stop();
+  stats_.t_rebuild += MPI_Wtime() - t_rebuild0;
 
   //------------------------------------------------------------------------
   // Step 2: Compute vstar / dt (as in eqn 2.3 from Tomboulides)
@@ -2344,6 +2370,8 @@ void Tomboulides::step() {
 
   // vstar / dt = M^{-1} (extrapolated nonlinear + forcing) --- eqn.
   Mv_inv_->Mult(forcing_vec_, ustar_vec_);
+  stats_.n_mv += Mv_inv_->GetNumIterations();
+  stats_.c_mv++;
   if (!Mv_inv_->GetConverged()) {
     if (rank0_) std::cout << "ERROR: Mv inverse did not converge." << std::endl;
     exit(1);
@@ -2428,6 +2456,8 @@ void Tomboulides::step() {
     thermo_interface_->thermal_divergence->GetTrueDofs(Qt_vec_);
     G_op_->Mult(Qt_vec_, resu_vec_);
     Mv_inv_->Mult(resu_vec_, grad_Qt_vec_);
+    stats_.n_mv += Mv_inv_->GetNumIterations();
+    stats_.c_mv++;
     if (!Mv_inv_->GetConverged()) {
       if (rank0_) std::cout << "ERROR: Mv inverse did not converge (grad Qt calc)." << std::endl;
       exit(1);
@@ -2581,7 +2611,12 @@ void Tomboulides::step() {
     Vector X1, B1;
     L_iorho_form_->FormLinearSystem(pres_ess_tdof_, *p_gf_, *resp_gf_, L_iorho_op_, X1, B1, 1);
     // L_iorho_form_->FormRectangularLinearSystem(pres_ess_tdof_, empty, *p_gf_, *resp_gf_, L_iorho_op_, X1, B1, 1);
+    const double t_p0 = MPI_Wtime();
     L_iorho_inv_->Mult(B1, X1);
+    stats_.t_poisson += MPI_Wtime() - t_p0;
+    stats_.n_p += L_iorho_inv_->GetNumIterations();
+    stats_.c_p++;
+    stats_.max_it_p = std::max(stats_.max_it_p, L_iorho_inv_->GetNumIterations());
     if (!L_iorho_inv_->GetConverged()) {
       if (rank0_) std::cout << "ERROR: Poisson solve did not converge." << std::endl;
       exit(1);
@@ -2649,7 +2684,12 @@ void Tomboulides::step() {
 
   Vector X2, B2;
   Hv_form_->FormLinearSystem(vel_ess_tdof_, *u_next_gf_, *resu_gf_, Hv_op_, X2, B2, 1);
+  const double t_h0 = MPI_Wtime();
   Hv_inv_->Mult(B2, X2);
+  stats_.t_helm += MPI_Wtime() - t_h0;
+  stats_.n_hv += Hv_inv_->GetNumIterations();
+  stats_.c_hv++;
+  stats_.max_it_hv = std::max(stats_.max_it_hv, Hv_inv_->GetNumIterations());
   if (!Hv_inv_->GetConverged()) {
     if (rank0_) std::cout << "ERROR: Helmholtz solve did not converge." << std::endl;
     exit(1);
@@ -2761,6 +2801,9 @@ void Tomboulides::step() {
         pc_inv_->SetPreconditioner(*L_iorho_inv_pc_);
       }
       pc_inv_->Mult(resp_vec_, phi_vec_);
+      stats_.n_p += pc_inv_->GetNumIterations();
+      stats_.c_p++;
+      stats_.max_it_p = std::max(stats_.max_it_p, pc_inv_->GetNumIterations());
       if (!pc_inv_->GetConverged()) {
         if (rank0_) std::cout << "ERROR: pressure-correction projection solve did not converge." << std::endl;
         exit(1);
@@ -2773,6 +2816,9 @@ void Tomboulides::step() {
       Vector X3, B3;
       L_iorho_form_->FormLinearSystem(pres_ess_tdof_, *phi_gf_, *resp_gf_, L_iorho_op_, X3, B3, 1);
       L_iorho_inv_->Mult(B3, X3);
+      stats_.n_p += L_iorho_inv_->GetNumIterations();
+      stats_.c_p++;
+      stats_.max_it_p = std::max(stats_.max_it_p, L_iorho_inv_->GetNumIterations());
       if (!L_iorho_inv_->GetConverged()) {
         if (rank0_) std::cout << "ERROR: pressure-correction Laplacian solve did not converge." << std::endl;
         exit(1);
@@ -2821,7 +2867,9 @@ void Tomboulides::step() {
   u_curr_gf_->SetFromTrueDofs(u_vec_);
 
   // update gradients for turbulence model
+  const double t_g0 = MPI_Wtime();
   evaluateVelocityGradient();
+  stats_.t_grad += MPI_Wtime() - t_g0;
 
   if (axisym_) {
     u_next_gf_->HostRead();
@@ -2916,6 +2964,50 @@ void Tomboulides::step() {
   // for taylor-hood compatability with to,boulides
   pBig_gf_->ProjectGridFunction(*p_gf_);
 
+  stats_.t_total += MPI_Wtime() - t_step0;
+  stats_.nsteps++;
+}
+
+/// Resident set size of this process in MB (Linux only; -1 elsewhere)
+static double currentRssMB() {
+  std::ifstream f("/proc/self/statm");
+  long total_pages = 0, rss_pages = 0;
+  if (!(f >> total_pages >> rss_pages)) return -1.0;
+  return rss_pages * (sysconf(_SC_PAGESIZE) / (1024.0 * 1024.0));
+}
+
+void Tomboulides::reportStepStats() {
+  const MPI_Comm comm = vfes_->GetComm();
+  const int n = std::max(stats_.nsteps, 1);
+
+  // max over ranks of timings, rss; local max of divergence residual
+  double tl[5] = {stats_.t_rebuild / n, stats_.t_poisson / n, stats_.t_helm / n, stats_.t_grad / n,
+                  stats_.t_total / n};
+  double tmax[5];
+  MPI_Reduce(tl, tmax, 5, MPI_DOUBLE, MPI_MAX, 0, comm);
+
+  double rss_loc = currentRssMB(), rss_max = 0.0;
+  MPI_Reduce(&rss_loc, &rss_max, 1, MPI_DOUBLE, MPI_MAX, 0, comm);
+
+  // Weak divergence residual (div u - Q) from the last evaluateVelocityGradient()
+  double div_loc = 0.0;
+  {
+    const double* d = divp_vec_.HostRead();
+    for (int i = 0; i < divp_vec_.Size(); i++) div_loc = std::max(div_loc, std::abs(d[i]));
+  }
+  double div_max = 0.0;
+  MPI_Reduce(&div_loc, &div_max, 1, MPI_DOUBLE, MPI_MAX, 0, comm);
+
+  if (rank0_) {
+    auto avg = [](long s, long c) { return c > 0 ? static_cast<double>(s) / c : 0.0; };
+    std::cout << "[flow-stats] steps=" << stats_.nsteps << std::scientific << std::setprecision(3)
+              << " | avg its: Mv=" << avg(stats_.n_mv, stats_.c_mv) << " P=" << avg(stats_.n_p, stats_.c_p)
+              << " Hv=" << avg(stats_.n_hv, stats_.c_hv) << " | max its: P=" << stats_.max_it_p
+              << " Hv=" << stats_.max_it_hv << " | s/step: rebuild=" << tmax[0] << " poisson=" << tmax[1]
+              << " helm=" << tmax[2] << " grad=" << tmax[3] << " flow=" << tmax[4] << " | max|divp|=" << div_max
+              << " | RSS(MB, max rank)=" << std::fixed << std::setprecision(1) << rss_max << std::endl;
+  }
+  stats_ = StepStats_T();
 }
 
 double Tomboulides::computeL2Error() const {
@@ -3134,24 +3226,24 @@ void Tomboulides::evaluateVelocityGradient() {
   
   setScalarFromVector(u_next_vec_, 0, &tmpR0_);
   G_op_->Mult(tmpR0_, tmpR1_);
-  Mv_inv_->Mult(tmpR1_, gradU_);
+  Mv_inv_->Mult(tmpR1_, gradU_); stats_.n_mv += Mv_inv_->GetNumIterations(); stats_.c_mv++;
   gradU_gf_->SetFromTrueDofs(gradU_);
   
   setScalarFromVector(u_next_vec_, 1, &tmpR0_);
   G_op_->Mult(tmpR0_, tmpR1_);
-  Mv_inv_->Mult(tmpR1_, gradV_);
+  Mv_inv_->Mult(tmpR1_, gradV_); stats_.n_mv += Mv_inv_->GetNumIterations(); stats_.c_mv++;
   gradV_gf_->SetFromTrueDofs(gradV_);
   
   if (dim_ == 3) {
     setScalarFromVector(u_next_vec_, 2, &tmpR0_);
     G_op_->Mult(tmpR0_, tmpR1_);
-    Mv_inv_->Mult(tmpR1_, gradW_);
+    Mv_inv_->Mult(tmpR1_, gradW_); stats_.n_mv += Mv_inv_->GetNumIterations(); stats_.c_mv++;
     gradW_gf_->SetFromTrueDofs(gradW_);    
   }
 
   if (axisym_) {
     G_op_->Mult(utheta_next_vec_, tmpR1_);
-    Mv_inv_->Mult(tmpR1_, gradS_);
+    Mv_inv_->Mult(tmpR1_, gradS_); stats_.n_mv += Mv_inv_->GetNumIterations(); stats_.c_mv++;
     gradS_gf_->SetFromTrueDofs(gradS_);  // was never updated -> turb model saw zero
   }
 

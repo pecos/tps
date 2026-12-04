@@ -454,6 +454,25 @@ void LoMachSolver::solveStep() {
     double max_time_per_step = 0.0;
     MPI_Reduce(&time_per_step, &max_time_per_step, 1, MPI_DOUBLE, MPI_MAX, 0, groupsMPI->getTPSCommWorld());
 
+    // Per-component wall time per step (max over ranks) to localize any slowdown
+    {
+      const double nfreq = loMach_opts_.timing_frequency_;
+      double comp_loc[3] = {(sw_flow_.RealTime() - tlast_flow_) / nfreq,
+                            (sw_thermChem_.RealTime() - tlast_thermo_) / nfreq,
+                            (sw_turb_.RealTime() - tlast_turb_) / nfreq};
+      tlast_flow_ = sw_flow_.RealTime();
+      tlast_thermo_ = sw_thermChem_.RealTime();
+      tlast_turb_ = sw_turb_.RealTime();
+      double comp_max[3];
+      MPI_Reduce(comp_loc, comp_max, 3, MPI_DOUBLE, MPI_MAX, 0, groupsMPI->getTPSCommWorld());
+      if (rank0_) {
+        std::cout << "[step-stats] iter=" << iter << std::scientific << std::setprecision(3)
+                  << " s/step: flow=" << comp_max[0] << " thermo=" << comp_max[1] << " turb=" << comp_max[2]
+                  << std::endl;
+      }
+      if (auto* tomb = dynamic_cast<Tomboulides*>(flow_)) tomb->reportStepStats();  // collective
+    }
+
     // NB: Called on all ranks, but only rank 0 prints.  We assume any
     // necessary communication is handled by the flow class
     std::vector<double> thermo_screen_values;

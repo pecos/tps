@@ -236,6 +236,17 @@ class Tomboulides final : public FlowBase {
   
   StopWatch sw_press_, sw_helm_;
 
+  // Diagnostics for per-step cost growth (accumulated between calls to reportStepStats())
+  struct StepStats_T {
+    long n_mv = 0, n_p = 0, n_hv = 0;                 // linear-solver iterations (summed)
+    long c_mv = 0, c_p = 0, c_hv = 0;                 // number of solves
+    int max_it_p = 0, max_it_hv = 0;                  // worst single solve
+    double t_rebuild = 0, t_poisson = 0, t_helm = 0;  // seconds
+    double t_grad = 0, t_total = 0;
+    int nsteps = 0;
+  } stats_;
+  bool flush_denormals_ = false;
+
   std::string ic_string_;
 
   // Object used to build forcing
@@ -594,6 +605,9 @@ class Tomboulides final : public FlowBase {
 
   /// Evaluate error (only when exact solution is known)
   double computeL2Error() const final;
+
+  /// Print (rank 0) and reset per-step diagnostics.  COLLECTIVE: call on all ranks.
+  void reportStepStats();
 
   /// Get timings
   double getPressureSolveTimer() { return sw_press_.RealTime(); }
