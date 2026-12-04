@@ -432,7 +432,7 @@ void QuasiMagnetostaticSolver3D::solveStep() {
 
   OperatorPtr Koffd;
   Kconductivity->FormSystemMatrix(ess_bdr_tdofs_, Koffd);
-  if (verbose) grvy_printf(ginfo, "Pre 4.\n");
+  //if (verbose) grvy_printf(ginfo, "Pre 4.\n");
 
   HypreParMatrix* Kdiag_mat = Kdiag.As<HypreParMatrix>();
   HypreParMatrix* Koffd_mat = Koffd.As<HypreParMatrix>();

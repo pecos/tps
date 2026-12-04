@@ -312,6 +312,9 @@ Tomboulides::Tomboulides(mfem::ParMesh* pmesh, int vorder, int porder, temporalS
     // divu penalty, should be ~(0.1-1)mu
     tps->getInput("loMach/tomboulides/graddiv-gamma", gamma_gd_, 0.0);
 
+    // to transition from tomboulides to taylor-hood, need to write pressure
+    tps->getInput("loMach/tomboulides/write-pressure", pressure_write_, false);
+
     // Taylor-Hood (P_k / P_{k-1}) velocity-pressure pair
     tps->getInput("loMach/tomboulides/taylor-hood", taylor_hood_, false);
     if (taylor_hood_) {
@@ -511,6 +514,7 @@ Tomboulides::~Tomboulides() {
   delete sresp_gf_;
   delete p_gf_;
   delete pFilter_gf_;  
+  delete pBig_gf_;
   delete resu_gf_;
   delete pp_div_gf_;
   delete curlcurl_gf_;
@@ -565,6 +569,7 @@ void Tomboulides::initializeSelf() {
   pres_fes_ = taylor_hood_ ? pfes_ : sfes_;
 
   p_gf_ = new ParGridFunction(pres_fes_);
+  pBig_gf_ = new ParGridFunction(sfes_);
   iorho_gf_ = new ParGridFunction(sfes_);  // coefficient only, any H1 space works
   resp_gf_ = new ParGridFunction(pres_fes_);
   if (axisym_) sresp_gf_ = new ParGridFunction(sfes_);
@@ -604,6 +609,7 @@ void Tomboulides::initializeSelf() {
   *gradS_gf_ = 0.0;
 
   *p_gf_ = 0.0;
+  *pBig_gf_ = 0.0;
   *resp_gf_ = 0.0;
   *mu_total_gf_ = 0.0;
 
@@ -2035,6 +2041,10 @@ void Tomboulides::initializeOperators() {
   u_next_gf_->GetTrueDofs(u_next_vec_);
 
   evaluateVelocityGradient();
+
+  // for taylor-hood compatability with to,boulides
+  p_gf_->ProjectGridFunction(*pBig_gf_);
+
 }
 
 void Tomboulides::initializeIO(IODataOrganizer& io) const {
@@ -2047,6 +2057,23 @@ void Tomboulides::initializeIO(IODataOrganizer& io) const {
     io.registerIOFamily("Velocity azimuthal", "/swirl", utheta_gf_, true, true, sfec_);
     io.registerIOVar("/swirl", "swirl", 0);
   }
+
+  // if (taylor_hood_) {
+  //   io.registerIOFamily("Pressure", "/pressure", p_gf_, true, true, pfec_);
+  //   io.registerIOVar("/pressure", "pressure", 0);
+  // }
+
+  // For compatability with tomb-restarts: must project this read-in pBig to p (sfes->pfes)
+  if (taylor_hood_) {
+    io.registerIOFamily("Pressure", "/pressure", pBig_gf_, true, true, sfec_);
+    io.registerIOVar("/pressure", "pressure", 0);
+  }
+
+  if (pressure_write_ && !taylor_hood_) {
+    io.registerIOFamily("Pressure", "/pressure", p_gf_, true, false, pfec_);
+    io.registerIOVar("/pressure", "pressure", 0);
+  }
+
 }
 
 void Tomboulides::initializeViz(mfem::ParaViewDataCollection& pvdc) const {
@@ -2886,6 +2913,9 @@ void Tomboulides::step() {
     utheta_gf_->SetFromTrueDofs(utheta_vec_);
   }
   
+  // for taylor-hood compatability with to,boulides
+  pBig_gf_->ProjectGridFunction(*p_gf_);
+
 }
 
 double Tomboulides::computeL2Error() const {

@@ -205,6 +205,9 @@ class Tomboulides final : public FlowBase {
   // Taylor-Hood: velocity order p, pressure order p-1 (pressure lives in pfes_)
   bool taylor_hood_ = false;
 
+  // useful to transition from tomboulides to taylor-hood
+  bool pressure_write_ = false;
+
   // Time-splitting scheme.
   //   false: Tomboulides velocity correction (Poisson, then Helmholtz) -- default
   //   true : incremental pressure correction (Helmholtz with p^n, then projection)
@@ -290,6 +293,7 @@ class Tomboulides final : public FlowBase {
   mfem::ParFiniteElementSpace* pres_fes_ = nullptr;  // non-owning: pfes_ (Taylor-Hood) or sfes_ (equal order)
   mfem::ParGridFunction* p_gf_ = nullptr;
   mfem::ParGridFunction* pFilter_gf_ = nullptr;  
+  mfem::ParGridFunction* pBig_gf_ = nullptr;
   mfem::ParGridFunction* iorho_gf_ = nullptr;
   mfem::ParGridFunction* resp_gf_ = nullptr;   // pressure-Poisson rhs (pres_fes_)
   mfem::ParGridFunction* sresp_gf_ = nullptr;  // swirl Helmholtz rhs (sfes_)
