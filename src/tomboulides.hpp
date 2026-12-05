@@ -54,11 +54,11 @@ struct temporalSchemeCoefficients;
 /// Container for forcing terms to be added to velocity equation
 class ForcingTerm_T {
  public:
-  ForcingTerm_T(mfem::Array<int> attr, mfem::VectorCoefficient *coeff) : attr(attr), coeff(coeff) {
+  ForcingTerm_T(mfem::Array<int> attr, mfem::VectorCoefficient* coeff) : attr(attr), coeff(coeff) {
     // nothing here
   }
 
-  ForcingTerm_T(ForcingTerm_T &&obj) {
+  ForcingTerm_T(ForcingTerm_T&& obj) {
     // Deep copy the attribute array
     this->attr = obj.attr;
 
@@ -70,7 +70,7 @@ class ForcingTerm_T {
   ~ForcingTerm_T() { delete coeff; }
 
   mfem::Array<int> attr;
-  mfem::VectorCoefficient *coeff;
+  mfem::VectorCoefficient* coeff;
 };
 
 class Tomboulides final : public FlowBase {
@@ -150,52 +150,109 @@ class Tomboulides final : public FlowBase {
   double default_atol_ = 1e-12;
 
   int pressure_solve_pl_ = 0;
-  int pressure_solve_max_iter_;
-  double pressure_solve_rtol_;
-  double pressure_solve_atol_;
+  int pressure_solve_max_iter_ = 1000;
+  double pressure_solve_rtol_ = 1e-10;
+  double pressure_solve_atol_ = 1e-12;
 
   int mass_inverse_pl_ = 0;
-  int mass_inverse_max_iter_;
-  double mass_inverse_rtol_;
-  double mass_inverse_atol_;
+  int mass_inverse_max_iter_ = 1000;
+  double mass_inverse_rtol_ = 1e-10;
+  double mass_inverse_atol_ = 1e-12;
 
   int hsolve_pl_ = 0;
-  int hsolve_max_iter_;
-  double hsolve_rtol_;
-  double hsolve_atol_;
+  int hsolve_max_iter_ = 1000;
+  double hsolve_rtol_ = 1e-10;
+  double hsolve_atol_ = 1e-12;
 
   // To use "numerical integration", quadrature rule must persist
   mfem::IntegrationRules gll_rules;
 
   // Options-related structures
-  TPS::Tps *tpsP_ = nullptr;
+  TPS::Tps* tpsP_ = nullptr;
 
   // Basic info needed to create fem spaces
-  mfem::ParMesh *pmesh_;
+  mfem::ParMesh* pmesh_;
   const int vorder_;
   const int porder_;
   const int dim_;
   int nvel_;
+  int sDofInt_;  
 
   // Coefficients necessary to take a time step (including dt).
   // Assumed to be externally managed and determined, so just get a
   // reference here.
-  const temporalSchemeCoefficients &coeff_;
+  const temporalSchemeCoefficients& coeff_;
 
   // streamwise-stabilization
-  bool sw_stab_;
-  double Reh_factor_, Reh_offset_;
+  bool sw_stab_ = false;
+  double Reh_factor_ = 0.5;
+  double Reh_offset_ = 1.0;
 
-  bool disable_qt_;
+  bool slip_exist_ = false;
+  bool disable_qt_ = false;
 
+  // Pressure-Poisson rhs in integrated-by-parts form: (F, grad phi) instead of
+  // -(div F, phi) + <F.n, phi>.  Old path kept for A/B comparison.
+  bool ibp_poisson_rhs_ = true;
+
+  // Post-solve pressure filter (interpolate p to porder and back).  This
+  // breaks the projection (div u != Q); off by default, testing only.
+  bool filter_pressure_ = false;
+
+  // grad-div stabilization:  gamma (div u - Q, div v) added to the Helmholtz solve
+  double gamma_gd_ = 0.0;  // 0 = off
+
+  // Taylor-Hood: velocity order p, pressure order p-1 (pressure lives in pfes_)
+  bool taylor_hood_ = false;
+
+  // useful to transition from tomboulides to taylor-hood
+  bool pressure_write_ = false;
+
+  // Time-splitting scheme.
+  //   false: Tomboulides velocity correction (Poisson, then Helmholtz) -- default
+  //   true : incremental pressure correction (Helmholtz with p^n, then projection)
+  bool pressure_correction_ = false;
+  // Projection operator for pressure correction:
+  //   true : discrete  A = B0 M_rho^{-1} B0^T  (exact weak div u = Q; Taylor-Hood only)
+  //   false: continuous variable-density Laplacian (approximate; any order)
+  bool pc_discrete_ = true;
+  // Rotational pressure update  p += phi - mu (div u* - Q)
+  bool pc_rotational_ = true;
+
+  // Navier-slip walls (Nitsche).  NB: Hv_form_ keeps pointers to the attr
+  // markers, so nslip_walls_ must not be resized after initializeOperators().
+  struct NavierSlipWall_T {
+    mfem::Array<int> attr;
+    double K = 0.4;       // target slip fraction parameter at a resolved singularity
+    double Uref = 0.0;    // reference (inlet) velocity
+    double href = -1.0;   // reference wall-normal resolution h_n/p (<= 0: min over this wall)
+    double eta0 = 10.0;   // Nitsche penalty, eta = eta0 p^2
+  };
+  std::vector<NavierSlipWall_T> nslip_walls_;
+  mfem::Array<int> nslip_attr_;     // union of navier-slip wall markers
+  mfem::Array<int> vel_flux_attr_;  // vel_ess_attr_ + navier-slip walls (F.n data, non-IBP Poisson rhs)
+  double slip_relax_ = 0.5;         // time relaxation of the lagged |S|
+  bool Smag_init_ = false;
+  
   StopWatch sw_press_, sw_helm_;
+
+  // Diagnostics for per-step cost growth (accumulated between calls to reportStepStats())
+  struct StepStats_T {
+    long n_mv = 0, n_p = 0, n_hv = 0;                 // linear-solver iterations (summed)
+    long c_mv = 0, c_p = 0, c_hv = 0;                 // number of solves
+    int max_it_p = 0, max_it_hv = 0;                  // worst single solve
+    double t_rebuild = 0, t_poisson = 0, t_helm = 0;  // seconds
+    double t_grad = 0, t_total = 0;
+    int nsteps = 0;
+  } stats_;
+  bool flush_denormals_ = false;
 
   std::string ic_string_;
 
   // Object used to build forcing
   mfem::Vector gravity_;
-  mfem::VectorConstantCoefficient *gravity_vec_;
-  mfem::ScalarVectorProductCoefficient *rad_gravity_vec_;
+  mfem::VectorConstantCoefficient* gravity_vec_;
+  mfem::ScalarVectorProductCoefficient* rad_gravity_vec_;
   std::vector<ForcingTerm_T> forcing_terms_;
 
   // initial condition holders
@@ -217,128 +274,151 @@ class Tomboulides final : public FlowBase {
   mfem::Array<int> swirl_ess_tdof_;
 
   /// Velocity FEM objects and fields
-  mfem::FiniteElementCollection *vfec_ = nullptr;
-  mfem::ParFiniteElementSpace *vfes_ = nullptr;
-  mfem::FiniteElementCollection *sfec_ = nullptr;
-  mfem::ParFiniteElementSpace *sfes_ = nullptr;
-  mfem::ParGridFunction *u_curr_gf_ = nullptr;
-  mfem::ParGridFunction *u_next_gf_ = nullptr;
-  mfem::ParGridFunction *curl_gf_ = nullptr;
-  mfem::ParGridFunction *curlcurl_gf_ = nullptr;
-  mfem::ParGridFunction *resu_gf_ = nullptr;
-  mfem::ParGridFunction *pp_div_gf_ = nullptr;
-  mfem::ParGridFunction *gradU_gf_ = nullptr;
-  mfem::ParGridFunction *gradV_gf_ = nullptr;
-  mfem::ParGridFunction *gradW_gf_ = nullptr;
-  mfem::ParGridFunction *gradS_gf_ = nullptr;
+  mfem::FiniteElementCollection* vfec_ = nullptr;
+  mfem::ParFiniteElementSpace* vfes_ = nullptr;
+  mfem::FiniteElementCollection* sfec_ = nullptr;
+  mfem::ParFiniteElementSpace* sfes_ = nullptr;
+  mfem::ParGridFunction* u_curr_gf_ = nullptr;
+  mfem::ParGridFunction* u_next_gf_ = nullptr;
+  mfem::ParGridFunction* curl_gf_ = nullptr;
+  mfem::ParGridFunction* curlcurl_gf_ = nullptr;
+  mfem::ParGridFunction* resu_gf_ = nullptr;
+  mfem::ParGridFunction* pp_div_gf_ = nullptr;
+  mfem::ParGridFunction* gradU_gf_ = nullptr;
+  mfem::ParGridFunction* gradV_gf_ = nullptr;
+  mfem::ParGridFunction* gradW_gf_ = nullptr;
+  mfem::ParGridFunction* gradS_gf_ = nullptr;
+  mfem::ParGridFunction* divu_gf_ = nullptr;
+  mfem::ParGridFunction* divp_gf_ = nullptr;  // div u - Q in pres_fes_ (copied to divu_gf_ for viz)
   // mfem::ParGridFunction *buffer_uInlet_ = nullptr;
-  mfem::VectorGridFunctionCoefficient *velocity_field_ = nullptr;
-  mfem::GridFunctionCoefficient *swirl_field_ = nullptr;
-  mfem::ParGridFunction *epsi_gf_ = nullptr;
-
+  mfem::VectorGridFunctionCoefficient* velocity_field_ = nullptr;
+  mfem::GridFunctionCoefficient* swirl_field_ = nullptr;
+  mfem::ParGridFunction* epsi_gf_ = nullptr;
+  
+  mfem::ParGridFunction* slip_gf_ = nullptr;
+  mfem::VectorGridFunctionCoefficient* slip_field_ = nullptr;  
+  
   /// Pressure FEM objects and fields
-  mfem::FiniteElementCollection *pfec_ = nullptr;
-  mfem::ParFiniteElementSpace *pfes_ = nullptr;
-  mfem::ParGridFunction *p_gf_ = nullptr;
-  mfem::ParGridFunction *iorho_gf_ = nullptr;
-  mfem::ParGridFunction *resp_gf_ = nullptr;
-  mfem::ParGridFunction *pp_div_rad_comp_gf_ = nullptr;
+  mfem::FiniteElementCollection* pfec_ = nullptr;
+  mfem::ParFiniteElementSpace* pfes_ = nullptr;
+  mfem::ParFiniteElementSpace* pres_fes_ = nullptr;  // non-owning: pfes_ (Taylor-Hood) or sfes_ (equal order)
+  mfem::ParGridFunction* p_gf_ = nullptr;
+  mfem::ParGridFunction* pFilter_gf_ = nullptr;  
+  mfem::ParGridFunction* pBig_gf_ = nullptr;
+  mfem::ParGridFunction* iorho_gf_ = nullptr;
+  mfem::ParGridFunction* resp_gf_ = nullptr;   // pressure-Poisson rhs (pres_fes_)
+  mfem::ParGridFunction* sresp_gf_ = nullptr;  // swirl Helmholtz rhs (sfes_)
+  mfem::ParGridFunction* pp_div_rad_comp_gf_ = nullptr;
 
-  mfem::ParGridFunction *gridScale_gf_ = nullptr;
+  mfem::ParGridFunction* gridScale_gf_ = nullptr;
 
   /// Swirl
-  mfem::ParGridFunction *utheta_gf_ = nullptr;
-  mfem::ParGridFunction *utheta_next_gf_ = nullptr;
-  mfem::ParGridFunction *u_next_rad_comp_gf_ = nullptr;
+  mfem::ParGridFunction* utheta_gf_ = nullptr;
+  mfem::ParGridFunction* utheta_next_gf_ = nullptr;
+  mfem::ParGridFunction* u_next_rad_comp_gf_ = nullptr;
 
   /// "total" viscosity, including fluid, turbulence, sponge
-  mfem::ParGridFunction *mu_total_gf_ = nullptr;
+  mfem::ParGridFunction* mu_total_gf_ = nullptr;
 
   /// mfem::Coefficients used in forming necessary operators
-  mfem::GridFunctionCoefficient *rho_coeff_ = nullptr;
+  mfem::GridFunctionCoefficient* rho_coeff_ = nullptr;
   // mfem::RatioCoefficient *iorho_coeff_ = nullptr;
   // mfem::GridFunctionCoefficient *iorho_coeff_ = nullptr;
-  mfem::Coefficient *iorho_coeff_ = nullptr;
+  mfem::Coefficient* iorho_coeff_ = nullptr;
   mfem::ConstantCoefficient nlcoeff_;
   mfem::ConstantCoefficient one_coeff_;
   mfem::ConstantCoefficient Hv_bdfcoeff_;
-  mfem::ProductCoefficient *rho_over_dt_coeff_ = nullptr;
-  mfem::GridFunctionCoefficient *mu_coeff_ = nullptr;
-  mfem::VectorGridFunctionCoefficient *pp_div_coeff_ = nullptr;
+  mfem::ProductCoefficient* rho_over_dt_coeff_ = nullptr;
+  mfem::GridFunctionCoefficient* mu_coeff_ = nullptr;
+  mfem::VectorGridFunctionCoefficient* pp_div_coeff_ = nullptr;
 
-  mfem::GradientGridFunctionCoefficient *grad_mu_coeff_ = nullptr;
-  mfem::GradientVectorGridFunctionCoefficient *grad_u_next_coeff_ = nullptr;
-  mfem::TransposeMatrixCoefficient *grad_u_next_transp_coeff_ = nullptr;
-  mfem::MatrixVectorProductCoefficient *gradu_gradmu_coeff_ = nullptr;
-  mfem::MatrixVectorProductCoefficient *graduT_gradmu_coeff_ = nullptr;
-  mfem::VectorSumCoefficient *twoS_gradmu_coeff_ = nullptr;
-  mfem::GridFunctionCoefficient *Qt_coeff_ = nullptr;
-  mfem::ScalarVectorProductCoefficient *gradmu_Qt_coeff_ = nullptr;
-  mfem::VectorSumCoefficient *S_poisson_coeff_ = nullptr;
-  mfem::VectorSumCoefficient *S_mom_coeff_ = nullptr;
+  mfem::GradientGridFunctionCoefficient* grad_mu_coeff_ = nullptr;
+  mfem::GradientVectorGridFunctionCoefficient* grad_u_next_coeff_ = nullptr;
+  mfem::TransposeMatrixCoefficient* grad_u_next_transp_coeff_ = nullptr;
+  mfem::MatrixVectorProductCoefficient* gradu_gradmu_coeff_ = nullptr;
+  mfem::MatrixVectorProductCoefficient* graduT_gradmu_coeff_ = nullptr;
+  mfem::VectorSumCoefficient* twoS_gradmu_coeff_ = nullptr;
+  mfem::GridFunctionCoefficient* Qt_coeff_ = nullptr;
+  mfem::ScalarVectorProductCoefficient* gradmu_Qt_coeff_ = nullptr;
+  mfem::VectorSumCoefficient* S_poisson_coeff_ = nullptr;
+  mfem::VectorSumCoefficient* S_mom_coeff_ = nullptr;
 
-  mfem::ProductCoefficient *rad_rho_coeff_ = nullptr;
-  mfem::ProductCoefficient *rad_rho_over_dt_coeff_ = nullptr;
-  mfem::ProductCoefficient *rad_mu_coeff_ = nullptr;
-  mfem::ScalarVectorProductCoefficient *rad_S_poisson_coeff_ = nullptr;
-  mfem::ScalarVectorProductCoefficient *rad_S_mom_coeff_ = nullptr;
-  mfem::RatioCoefficient *mu_over_rad_coeff_ = nullptr;
-  mfem::VectorArrayCoefficient *visc_forcing_coeff_ = nullptr;
-  mfem::GridFunctionCoefficient *pp_div_rad_comp_coeff_ = nullptr;
+  mfem::ProductCoefficient* rad_rho_coeff_ = nullptr;
+  mfem::ProductCoefficient* rad_rho_over_dt_coeff_ = nullptr;
+  mfem::ProductCoefficient* rad_mu_coeff_ = nullptr;
+  mfem::ScalarVectorProductCoefficient* rad_S_poisson_coeff_ = nullptr;
+  mfem::ScalarVectorProductCoefficient* rad_S_mom_coeff_ = nullptr;
+  mfem::RatioCoefficient* mu_over_rad_coeff_ = nullptr;
+  mfem::VectorArrayCoefficient* visc_forcing_coeff_ = nullptr;
+  mfem::GridFunctionCoefficient* pp_div_rad_comp_coeff_ = nullptr;
 
-  mfem::ScalarVectorProductCoefficient *rad_pp_div_coeff_ = nullptr;
-  std::vector<mfem::ScalarVectorProductCoefficient *> rad_vel_coeff_;
+  mfem::ScalarVectorProductCoefficient* rad_pp_div_coeff_ = nullptr;
+  std::vector<mfem::ScalarVectorProductCoefficient*> rad_vel_coeff_;
 
-  mfem::GridFunctionCoefficient *utheta_coeff_ = nullptr;
-  mfem::ProductCoefficient *utheta2_coeff_ = nullptr;
-  mfem::VectorArrayCoefficient *ur_conv_forcing_coeff_ = nullptr;
-  mfem::VectorGridFunctionCoefficient *u_next_coeff_ = nullptr;
-  mfem::ScalarVectorProductCoefficient *rad_rhou_coeff_ = nullptr;
-  mfem::GridFunctionCoefficient *u_next_rad_coeff_ = nullptr;
-  mfem::ProductCoefficient *ur_ut_coeff_ = nullptr;
-  mfem::ProductCoefficient *rho_ur_ut_coeff_ = nullptr;
-  mfem::VectorArrayCoefficient *utheta_vec_coeff_ = nullptr;
-  mfem::InnerProductCoefficient *swirl_var_viscosity_coeff_ = nullptr;
+  mfem::GridFunctionCoefficient* utheta_coeff_ = nullptr;
+  mfem::ProductCoefficient* utheta2_coeff_ = nullptr;
+  mfem::VectorArrayCoefficient* ur_conv_forcing_coeff_ = nullptr;
+  mfem::VectorGridFunctionCoefficient* u_next_coeff_ = nullptr;
+  mfem::ScalarVectorProductCoefficient* rad_rhou_coeff_ = nullptr;
+  mfem::GridFunctionCoefficient* u_next_rad_coeff_ = nullptr;
+  mfem::ProductCoefficient* ur_ut_coeff_ = nullptr;
+  mfem::ProductCoefficient* rho_ur_ut_coeff_ = nullptr;
+  mfem::VectorArrayCoefficient* utheta_vec_coeff_ = nullptr;
+  mfem::InnerProductCoefficient* swirl_var_viscosity_coeff_ = nullptr;
 
-  mfem::VectorMagnitudeCoefficient *umag_coeff_ = nullptr;
-  mfem::GridFunctionCoefficient *gscale_coeff_ = nullptr;
-  mfem::PowerCoefficient *visc_inv_coeff_ = nullptr;
-  mfem::ProductCoefficient *reh1_coeff_ = nullptr;
-  mfem::ProductCoefficient *reh2_coeff_ = nullptr;
-  mfem::ProductCoefficient *Reh_coeff_ = nullptr;
-  mfem::ExtTransformedCoefficient *csupg_coeff_ = nullptr;
-  mfem::ProductCoefficient *uw1_coeff_ = nullptr;
-  mfem::ProductCoefficient *uw2_coeff_ = nullptr;
-  mfem::ProductCoefficient *upwind_coeff_ = nullptr;
-  mfem::TransformedMatrixVectorCoefficient *swdiff_coeff_ = nullptr;
-  mfem::ScalarMatrixProductCoefficient *supg_coeff_ = nullptr;
-  mfem::GridFunctionCoefficient *visc_coeff_ = nullptr;
+  mfem::VectorMagnitudeCoefficient* umag_coeff_ = nullptr;
+  mfem::GridFunctionCoefficient* gscale_coeff_ = nullptr;
+  mfem::PowerCoefficient* visc_inv_coeff_ = nullptr;
+  mfem::ProductCoefficient* reh1_coeff_ = nullptr;
+  mfem::ProductCoefficient* reh2_coeff_ = nullptr;
+  mfem::ProductCoefficient* Reh_coeff_ = nullptr;
+  mfem::ExtTransformedCoefficient* csupg_coeff_ = nullptr;
+  mfem::ProductCoefficient* uw1_coeff_ = nullptr;
+  mfem::ProductCoefficient* uw2_coeff_ = nullptr;
+  mfem::ProductCoefficient* upwind_coeff_ = nullptr;
+  mfem::TransformedMatrixVectorCoefficient* swdiff_coeff_ = nullptr;
+  mfem::ScalarMatrixProductCoefficient* supg_coeff_ = nullptr;
+  mfem::GridFunctionCoefficient* visc_coeff_ = nullptr;
 
+  mfem::ConstantCoefficient* graddiv_coeff_ = nullptr;
+  mfem::ConstantCoefficient* graddiv_zero_coeff_ = nullptr;
+
+  // pressure-correction: rotational term mu (div u* - Q)
+  mfem::DivergenceGridFunctionCoefficient* pc_div_coeff_ = nullptr;
+  mfem::SumCoefficient* pc_divQ_coeff_ = nullptr;
+  mfem::ProductCoefficient* pc_rot_coeff_ = nullptr;
+  
   // mfem "form" objects used to create operators
-  mfem::ParBilinearForm *L_iorho_form_ = nullptr;  // \int (1/\rho) \nabla \phi_i \cdot \nabla \phi_j
-  mfem::ParLinearForm *forcing_form_ = nullptr;    // \int \phi_i f
-  mfem::ParNonlinearForm *Nconv_form_ = nullptr;   // \int \vphi_i \cdot [(u \cdot \nabla) u]
-  mfem::ParBilinearForm *Ms_form_ = nullptr;       // mass matrix = \int \vphi_i \cdot \vphi_j
-  mfem::ParBilinearForm *Mv_form_ = nullptr;       // mass matrix = \int \vphi_i \cdot \vphi_j
-  mfem::ParMixedBilinearForm *D_form_ = nullptr;   // divergence = \int \phi_i \nabla \cdot \vphi_j
-  mfem::ParMixedBilinearForm *G_form_ = nullptr;   // gradient = \int \vphi_i \cdot \nabla \phi_j
-  mfem::ParBilinearForm *Mv_rho_form_ = nullptr;   // mass matrix (density weighted) = \int \rho \vphi_i \cdot \vphi_j
-  mfem::ParBilinearForm *Hv_form_ = nullptr;
-  mfem::ParLinearForm *pp_div_bdr_form_ = nullptr;
-  mfem::ParLinearForm *u_bdr_form_ = nullptr;
-  mfem::ParLinearForm *S_poisson_form_ = nullptr;
-  mfem::ParLinearForm *S_mom_form_ = nullptr;
-  mfem::ParLinearForm *Faxi_poisson_form_ = nullptr;
-  mfem::ParLinearForm *ur_conv_axi_form_ = nullptr;
+  mfem::ParBilinearForm* L_iorho_form_ = nullptr;  // \int (1/\rho) \nabla \phi_i \cdot \nabla \phi_j
+  // mfem::ParMixedBilinearForm* L_iorho_form_ = nullptr;  
+  mfem::ParLinearForm* forcing_form_ = nullptr;    // \int \phi_i f
+  mfem::ParNonlinearForm* Nconv_form_ = nullptr;   // \int \vphi_i \cdot [(u \cdot \nabla) u]
+  mfem::ParBilinearForm* Ms_form_ = nullptr;       // mass matrix = \int \vphi_i \cdot \vphi_j
+  mfem::ParBilinearForm* Mv_form_ = nullptr;       // mass matrix = \int \vphi_i \cdot \vphi_j
+  mfem::ParMixedBilinearForm* D_form_ = nullptr;   // divergence = \int \phi_i \nabla \cdot \vphi_j
+  mfem::ParMixedBilinearForm* G_form_ = nullptr;   // gradient = \int \vphi_i \cdot \nabla \phi_j
+  mfem::ParMixedBilinearForm* Gp_form_ = nullptr;   // \int \vphi_i \cdot \nabla \psi_j  (psi in pres_fes_)
+  mfem::ParMixedBilinearForm* Mqp_form_ = nullptr;  // \int \psi_i \phi_j  (phi in sfes_, psi in pres_fes_)
+  mfem::ParBilinearForm* Mv_rho_form_ = nullptr;   // mass matrix (density weighted) = \int \rho \vphi_i \cdot \vphi_j
+  mfem::ParBilinearForm* Hv_form_ = nullptr;
+  mfem::ParLinearForm* pp_div_bdr_form_ = nullptr;
+  mfem::ParLinearForm* u_bdr_form_ = nullptr;
+  mfem::ParLinearForm* S_poisson_form_ = nullptr;
+  mfem::ParLinearForm* S_mom_form_ = nullptr;
+  mfem::ParLinearForm* Faxi_poisson_form_ = nullptr;
+  mfem::ParLinearForm* ur_conv_axi_form_ = nullptr;
 
-  mfem::ParBilinearForm *Ms_rho_form_ = nullptr;
-  mfem::ParBilinearForm *Hs_form_ = nullptr;
-  mfem::ParBilinearForm *As_form_ = nullptr;
-  mfem::ParLinearForm *rho_ur_ut_form_ = nullptr;
-  mfem::ParLinearForm *swirl_var_viscosity_form_ = nullptr;
+  mfem::ParBilinearForm* Ms_rho_form_ = nullptr;
+  mfem::ParBilinearForm* Hs_form_ = nullptr;
+  mfem::ParBilinearForm* As_form_ = nullptr;
+  mfem::ParLinearForm* rho_ur_ut_form_ = nullptr;
+  mfem::ParLinearForm* swirl_var_viscosity_form_ = nullptr;
+  mfem::ParLinearForm* divu_axi_form_ = nullptr;  // \int \psi u_r (axisym divergence diagnostic, pres_fes_)
+  mfem::ParMixedBilinearForm* Dp_form_ = nullptr;  // \int \psi_i \nabla \cdot \vphi_j  (psi in pres_fes_)
+  mfem::ParLinearForm* pc_rot_form_ = nullptr;     // \int \psi mu (div u* - Q)
 
   // streamwise stability
-  mfem::ParBilinearForm *Mv_stab_form_ = nullptr;
+  mfem::ParBilinearForm* Mv_stab_form_ = nullptr;
 
   // mfem operator objects
   mfem::OperatorHandle L_iorho_op_;
@@ -347,6 +427,9 @@ class Tomboulides final : public FlowBase {
   mfem::OperatorHandle Mv_rho_op_;
   mfem::OperatorHandle D_op_;
   mfem::OperatorHandle G_op_;
+  mfem::OperatorHandle Gp_op_;
+  mfem::OperatorHandle Mqp_op_;
+  mfem::OperatorHandle Dp_op_;
   mfem::OperatorHandle Hv_op_;
   mfem::OperatorHandle Ms_rho_op_;
   mfem::OperatorHandle Hs_op_;
@@ -356,22 +439,29 @@ class Tomboulides final : public FlowBase {
   mfem::OperatorHandle Mv_stab_op_;
 
   // solver objects
-  mfem::ParLORDiscretization *L_iorho_lor_ = nullptr;
-  mfem::HypreBoomerAMG *L_iorho_inv_pc_ = nullptr;
-  mfem::OrthoSolver *L_iorho_inv_ortho_pc_ = nullptr;
-  mfem::CGSolver *L_iorho_inv_ = nullptr;
+  mfem::ParLORDiscretization* L_iorho_lor_ = nullptr;
+  mfem::HypreBoomerAMG* L_iorho_inv_pc_ = nullptr;
+  mfem::OrthoSolver* L_iorho_inv_ortho_pc_ = nullptr;
+  mfem::CGSolver* L_iorho_inv_ = nullptr;
 
-  mfem::Solver *Mv_inv_pc_ = nullptr;
-  mfem::CGSolver *Mv_inv_ = nullptr;
+  mfem::Solver* Mv_inv_pc_ = nullptr;
+  mfem::CGSolver* Mv_inv_ = nullptr;
 
-  mfem::Solver *Mv_rho_inv_pc_ = nullptr;
-  mfem::CGSolver *Mv_rho_inv_ = nullptr;
+  mfem::Solver* Mv_rho_inv_pc_ = nullptr;
+  mfem::CGSolver* Mv_rho_inv_ = nullptr;
 
-  mfem::Solver *Hv_inv_pc_ = nullptr;
-  mfem::CGSolver *Hv_inv_ = nullptr;
+  mfem::Solver* Hv_inv_pc_ = nullptr;
+  mfem::CGSolver* Hv_inv_ = nullptr;
 
-  mfem::Solver *Hs_inv_pc_ = nullptr;
-  mfem::CGSolver *Hs_inv_ = nullptr;
+  mfem::Solver* Hs_inv_pc_ = nullptr;
+  mfem::CGSolver* Hs_inv_ = nullptr;
+
+  // pressure-correction projection
+  mfem::HypreParMatrix* pc_B0_ = nullptr;  // Dp with Dirichlet-velocity columns eliminated
+  mfem::ParBilinearForm* Mv_rho_hrz_form_ = nullptr;  // HRZ-lumped rho velocity mass (projection)
+  mfem::HypreParMatrix* pc_A_ = nullptr;   // B0 M_rho^{-1} B0^T, pressure-Dirichlet rows/cols eliminated
+  mfem::HypreParMatrix* pc_Ae_ = nullptr;  // eliminated part of pc_A_
+  mfem::CGSolver* pc_inv_ = nullptr;
 
   // Vectors
   mfem::Vector forcing_vec_;
@@ -387,7 +477,8 @@ class Tomboulides final : public FlowBase {
   mfem::Vector pp_div_vec_;
   mfem::Vector pp_div_bdr_vec_;
   mfem::Vector u_bdr_vec_;
-  mfem::Vector resp_vec_;
+  mfem::Vector resp_vec_;   // pressure-Poisson rhs (pres_fes_ true dofs)
+  mfem::Vector sresp_vec_;  // swirl Helmholtz rhs (sfes_ true dofs)
   mfem::Vector p_vec_;
   mfem::Vector resu_vec_;
   mfem::Vector tmpR0_;
@@ -408,30 +499,51 @@ class Tomboulides final : public FlowBase {
   mfem::Vector utheta_m1_vec_;
   mfem::Vector utheta_m2_vec_;
   mfem::Vector utheta_next_vec_;
+  mfem::Vector slip_;  
 
   mfem::Vector tmpR0b_;
   mfem::Vector swDiff_vec_;
+  mfem::Vector Mp_lumped_vec_;  // HRZ-lumped pressure-space mass (diagnostic, rotational update)
+  mfem::Vector divp_vec_;       // weak (div u - Q) in pres_fes_
+  mfem::Vector tmpP_;           // pres_fes_ scratch
+
+  // pressure-correction
+  mfem::ParGridFunction* phi_gf_ = nullptr;  // pressure increment (pres_fes_)
+
+  // lagged strain-rate magnitude |S| = sqrt(2 S:S) for the Navier-slip length
+  mfem::ParGridFunction* Smag_gf_ = nullptr;
+  mfem::GridFunctionCoefficient* Smag_coeff_ = nullptr;
+  mfem::Vector Smag_vec_;
+  mfem::Vector phi_vec_;
+  mfem::Vector mrho_lumped_vec_;  // HRZ-lumped rho-weighted velocity mass (vfes_ true dofs)
 
   // miscellaneous
   double volume_;
-  mfem::ParLinearForm *mass_lform_ = nullptr;
+  mfem::ParLinearForm* mass_lform_ = nullptr;
 
   // helper functions
 
   /**
    * @brief Zero the mean of the input function
    */
-  void meanZero(mfem::ParGridFunction &v);
+  void meanZero(mfem::ParGridFunction& v);
 
   /**
    * @brief Update total viscosity using latest inputs
    */
   void updateTotalViscosity();
 
+  /**
+   * @brief Nodal projector (I - n n^T) at Navier-slip wall nodes (zero at
+   * corners between differently oriented slip walls), identity elsewhere.
+   * Caller owns the returned matrix.
+   */
+  mfem::HypreParMatrix* buildNavierSlipProjector();
+
  public:
   /// Constructor
-  Tomboulides(mfem::ParMesh *pmesh, int vorder, int porder, temporalSchemeCoefficients &coeff,
-              mfem::ParGridFunction *gridScale = nullptr, TPS::Tps *tps = nullptr);
+  Tomboulides(mfem::ParMesh* pmesh, int vorder, int porder, temporalSchemeCoefficients& coeff,
+              mfem::ParGridFunction* gridScale = nullptr, TPS::Tps* tps = nullptr);
 
   /// Destructor
   ~Tomboulides() final;
@@ -455,62 +567,65 @@ class Tomboulides final : public FlowBase {
    * Register the state with the IODataOrganizer object so that it can
    * be read/written.  Must be called after initializeSelf().
    */
-  void initializeIO(IODataOrganizer &io) const final;
+  void initializeIO(IODataOrganizer& io) const final;
 
   /**
    * @brief Initialize Paraview outputs
    *
    * Register fields to be written to paraview visualization files.
    */
-  void initializeViz(mfem::ParaViewDataCollection &pvdc) const final;
+  void initializeViz(mfem::ParaViewDataCollection& pvdc) const final;
 
   /**
    * @brief Initialize statistics outputs
    */
-  void initializeStats(Averaging &average, IODataOrganizer &io, bool continuation) const final;
+  void initializeStats(Averaging& average, IODataOrganizer& io, bool continuation) const final;
 
   /**
    * @brief Compute turbulent dissipation using average u
    */
-  void computeDissipation(Averaging &average, const int iter);
+  void computeDissipation(Averaging& average, const int iter);
 
   /// Advance
   void step() final;
 
-  void screenHeader(std::vector<std::string> &header) const final {
+  void screenHeader(std::vector<std::string>& header) const final {
     int nprint = 1;
     header.resize(nprint);
     header[0] = std::string("Max vel.");
   }
 
-  void screenValues(std::vector<double> &values) final {
+  void screenValues(std::vector<double>& values) final {
     int nprint = 1;
     values.resize(nprint);
     values[0] = maxVelocityMagnitude();
   }
 
-  mfem::ParGridFunction *getCurrentVelocity() final { return u_curr_gf_; }
+  mfem::ParGridFunction* getCurrentVelocity() final { return u_curr_gf_; }
 
   /// Evaluate error (only when exact solution is known)
   double computeL2Error() const final;
+
+  /// Print (rank 0) and reset per-step diagnostics.  COLLECTIVE: call on all ranks.
+  void reportStepStats();
 
   /// Get timings
   double getPressureSolveTimer() { return sw_press_.RealTime(); }
   double getHelmholtzSolveTimer() { return sw_helm_.RealTime(); }
 
   /// Add a Dirichlet boundary condition to the velocity field
-  void addVelDirichletBC(const mfem::Vector &u, mfem::Array<int> &attr);
-  void addVelDirichletBC(mfem::VectorCoefficient *coeff, mfem::Array<int> &attr);
-  void addVelDirichletBC(void (*f)(const Vector &, double, Vector &), mfem::Array<int> &attr);
-  void addVelDirichletBC(std::function<void(const Vector &, double, Vector &)> f, mfem::Array<int> &attr);
+  void addVelDirichletBC(const mfem::Vector& u, mfem::Array<int>& attr);
+  void addVelDirichletBC(mfem::VectorCoefficient* coeff, mfem::Array<int>& attr);
+  void addVelDirichletBC(void (*f)(const Vector&, double, Vector&), mfem::Array<int>& attr);
+  void addVelDirichletBC(std::function<void(const Vector&, double, Vector&)> f, mfem::Array<int>& attr);
 
   /// Add a Dirichlet boundary condition to the pressure field.
-  void addPresDirichletBC(double p, mfem::Array<int> &attr);
+  void addPresDirichletBC(double p, mfem::Array<int>& attr);
 
   /// Add swirl DBCs
-  void addSwirlDirichletBC(double ut, mfem::Array<int> &attr);
-  void addSwirlDirichletBC(mfem::Coefficient *coeff, mfem::Array<int> &attr);
-  void addSwirlDirichletBC(double (*f)(const Vector &, double), Array<int> &attr);
+  void addSwirlDirichletBC(double ut, mfem::Array<int>& attr);
+  void addSwirlDirichletBC(mfem::Coefficient* coeff, mfem::Array<int>& attr);
+  void addSwirlDirichletBC(double (*f)(const Vector&, double), Array<int>& attr);
 
   /// Compute maximum velocity magnitude anywhere in the domain
   double maxVelocityMagnitude();
@@ -520,6 +635,10 @@ class Tomboulides final : public FlowBase {
 
   /// additional initialization actions
   void setup();
+
+  /// particular to slip boundary conditions
+  // void updateSlipBC();
+  
 };
 
 #endif  // TOMBOULIDES_HPP_

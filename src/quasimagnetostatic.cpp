@@ -43,9 +43,9 @@ using namespace mfem;
 using namespace mfem::common;
 
 static Vector axis(3);
-void JFun(const Vector &x, Vector &f);
+void JFun(const Vector& x, Vector& f);
 
-QuasiMagnetostaticSolverBase::QuasiMagnetostaticSolverBase(ElectromagneticOptions em_opts, TPS::Tps *tps)
+QuasiMagnetostaticSolverBase::QuasiMagnetostaticSolverBase(ElectromagneticOptions em_opts, TPS::Tps* tps)
     : em_opts_(em_opts), offsets_(3), storeE_(false), Ereal_(NULL), Eimag_(NULL) {
   MPI_Comm_size(tps->getTPSCommWorld(), &nprocs_);
   MPI_Comm_rank(tps->getTPSCommWorld(), &rank_);
@@ -69,7 +69,7 @@ QuasiMagnetostaticSolverBase::QuasiMagnetostaticSolverBase(ElectromagneticOption
   joule_heating_ = NULL;
 }
 
-double JouleHeatingCoefficient3D::Eval(ElementTransformation &T, const IntegrationPoint &ip) {
+double JouleHeatingCoefficient3D::Eval(ElementTransformation& T, const IntegrationPoint& ip) {
   Vector Er, Ei;
   double sig;
   Ereal_.GetVectorValue(T, ip, Er);
@@ -78,7 +78,7 @@ double JouleHeatingCoefficient3D::Eval(ElementTransformation &T, const Integrati
   return sig * (Er * Er + Ei * Ei);
 }
 
-QuasiMagnetostaticSolver3D::QuasiMagnetostaticSolver3D(ElectromagneticOptions em_opts, TPS::Tps *tps)
+QuasiMagnetostaticSolver3D::QuasiMagnetostaticSolver3D(ElectromagneticOptions em_opts, TPS::Tps* tps)
     : QuasiMagnetostaticSolverBase(em_opts, tps) {
   hcurl_ = NULL;
   h1_ = NULL;
@@ -142,7 +142,7 @@ void QuasiMagnetostaticSolver3D::initialize() {
   //-----------------------------------------------------
 
   // 1a) Read the serial mesh (on each mpi rank)
-  Mesh *mesh = new Mesh(em_opts_.mesh_file.c_str(), 1, 1);
+  Mesh* mesh = new Mesh(em_opts_.mesh_file.c_str(), 1, 1);
   dim_ = mesh->Dimension();
   if (dim_ != 3) {
     if (verbose) {
@@ -222,6 +222,11 @@ void QuasiMagnetostaticSolver3D::initialize() {
 
   joule_heating_ = new ParGridFunction(jh_space_);
   *joule_heating_ = 0.0;
+  
+  // jhRegion_ = new ParGridFunction(jh_space_);
+  // *jhRegion_ = 1.0;
+  
+  if (rank0_) std::cout << "QM3D initialize okay..." << endl;
 }
 
 void QuasiMagnetostaticSolver3D::InitializeCurrent() {
@@ -281,8 +286,8 @@ void QuasiMagnetostaticSolver3D::InitializeCurrent() {
   // 2) Build a discretely divergence-free approximation of the source
   // current that lives in the Nedelec FE space defined in
   // Initialize()
-  ParGridFunction *Jorig = new ParGridFunction(Aspace_);
-  ParGridFunction *Jproj = new ParGridFunction(Aspace_);
+  ParGridFunction* Jorig = new ParGridFunction(Aspace_);
+  ParGridFunction* Jproj = new ParGridFunction(Aspace_);
 
   r_ = new ParLinearForm(Aspace_);
 
@@ -305,7 +310,7 @@ void QuasiMagnetostaticSolver3D::InitializeCurrent() {
   delete Jorig;
 
   // 3) Multiply by the mass matrix to get the RHS vector
-  ParBilinearForm *mass = new ParBilinearForm(Aspace_);
+  ParBilinearForm* mass = new ParBilinearForm(Aspace_);
   mass->AddDomainIntegrator(new VectorFEMassIntegrator);
   mass->Assemble();
   mass->Finalize();
@@ -316,6 +321,7 @@ void QuasiMagnetostaticSolver3D::InitializeCurrent() {
   delete Jproj;
 
   current_initialized_ = true;
+  if (rank0_) std::cout << "InitializeCurrent okay..." << endl;
 }
 
 // query solver-specific runtime controls
@@ -324,9 +330,9 @@ void QuasiMagnetostaticSolver3D::parseSolverOptions() {
 
   tpsP_->getInput("em/order", em_opts_.order, 1);
   tpsP_->getInput("em/ref_levels", em_opts_.ref_levels, 0);
-  tpsP_->getInput("em/max_iter", em_opts_.max_iter, 100);
+  tpsP_->getInput("em/max_iter", em_opts_.max_iter, 5000);
   tpsP_->getInput("em/rtol", em_opts_.rtol, 1.0e-6);
-  tpsP_->getInput("em/atol", em_opts_.atol, 1.0e-10);
+  tpsP_->getInput("em/atol", em_opts_.atol, 1.0e-8);
   tpsP_->getInput("em/preconditioner_background_sigma", em_opts_.preconditioner_background_sigma, -1.0);
   tpsP_->getInput("em/evaluate_magnetic_field", em_opts_.evaluate_magnetic_field, true);
   tpsP_->getInput("em/nBy", em_opts_.nBy, 0);
@@ -372,9 +378,11 @@ void QuasiMagnetostaticSolver3D::solveEnd() { return; }
 void QuasiMagnetostaticSolver3D::solveStep() {
   bool verbose = rank0_;
   if (verbose) grvy_printf(ginfo, "Solving the quasi-magnetostatic system for A (magnetic vector potential).\n");
+  // if (verbose) grvy_printf(ginfo, "pre-pre 0. \n");  
 
   assert(operator_initialized_ && current_initialized_);
-
+  // if (verbose) grvy_printf(ginfo, "pre-pre 1. \n");
+  
   // Solve for the magnetic vector potential and magnetic field in 4 steps
 
   // 0) Set up block operators for the QMS system
@@ -392,36 +400,45 @@ void QuasiMagnetostaticSolver3D::solveStep() {
 
   Aimag_ = new ParGridFunction(Aspace_);
   *Aimag_ = 0.0;
+  // if (verbose) grvy_printf(ginfo, "pre-pre 2. \n");  
 
   Areal_->ParallelAssemble(Avec.GetBlock(0));
+  // if (verbose) grvy_printf(ginfo, "pre-pre 3. \n");  
   Aimag_->ParallelAssemble(Avec.GetBlock(1));
+  // if (verbose) grvy_printf(ginfo, "pre-pre 4. \n");
 
   // NB: Driving current assumed to have *only* real content
   r_->ParallelAssemble(rhs.GetBlock(0));
   rhs.GetBlock(1) = 0.0;
+  //if (verbose) grvy_printf(ginfo, "Pre 1.\n");  
 
   // Set up block operator
   OperatorPtr Kdiag;
   K_->FormSystemMatrix(ess_bdr_tdofs_, Kdiag);
   K_->EliminateVDofsInRHS(ess_bdr_tdofs_, Avec.GetBlock(0), rhs.GetBlock(0));
   K_->EliminateVDofsInRHS(ess_bdr_tdofs_, Avec.GetBlock(1), rhs.GetBlock(1));
+  //if (verbose) grvy_printf(ginfo, "Pre 2.\n");
 
   plasma_conductivity_coef_->SetGridFunction(plasma_conductivity_);
 
   const double mu0_omega = em_opts_.mu0 * em_opts_.current_frequency * 2 * M_PI;
   ProductCoefficient mu_sigma_omega(mu0_omega, *plasma_conductivity_coef_);
+  //if (verbose) grvy_printf(ginfo, "Pre 3.\n");  
 
   std::unique_ptr<ParBilinearForm> Kconductivity(new ParBilinearForm(Aspace_));
   Kconductivity->AddDomainIntegrator(new VectorFEMassIntegrator(mu_sigma_omega));
   Kconductivity->Assemble();
+  //if (verbose) grvy_printf(ginfo, "Pre 3.\n");  
 
   OperatorPtr Koffd;
   Kconductivity->FormSystemMatrix(ess_bdr_tdofs_, Koffd);
+  //if (verbose) grvy_printf(ginfo, "Pre 4.\n");
 
-  HypreParMatrix *Kdiag_mat = Kdiag.As<HypreParMatrix>();
-  HypreParMatrix *Koffd_mat = Koffd.As<HypreParMatrix>();
+  HypreParMatrix* Kdiag_mat = Kdiag.As<HypreParMatrix>();
+  HypreParMatrix* Koffd_mat = Koffd.As<HypreParMatrix>();
 
   Koffd_mat->EliminateRows(ess_bdr_tdofs_);
+  //if (verbose) grvy_printf(ginfo, "Pre 5.\n");  
 
   std::unique_ptr<BlockOperator> qms(new BlockOperator(offsets_));
 
@@ -429,11 +446,13 @@ void QuasiMagnetostaticSolver3D::solveStep() {
   qms->SetBlock(0, 1, Koffd_mat, -1);
   qms->SetBlock(1, 0, Koffd_mat);
   qms->SetBlock(1, 1, Kdiag_mat);
+  //if (verbose) grvy_printf(ginfo, "Pre 6.\n");  
 
   // preconditioner
   std::unique_ptr<ParBilinearForm> Kpre(new ParBilinearForm(Aspace_));
   Kpre->AddDomainIntegrator(new CurlCurlIntegrator);
   Kpre->AddDomainIntegrator(new VectorFEMassIntegrator(mu_sigma_omega));
+  //if (verbose) grvy_printf(ginfo, "Pre 7.\n");  
 
   bool preconditioner_spd = false;
   if (em_opts_.preconditioner_background_sigma > 0) {
@@ -442,15 +461,20 @@ void QuasiMagnetostaticSolver3D::solveStep() {
     preconditioner_spd = true;
   }
   Kpre->Assemble();
+  //if (verbose) grvy_printf(ginfo, "Pre 8.\n");
 
   OperatorPtr Kpre_op;
   Kpre->FormSystemMatrix(ess_bdr_tdofs_, Kpre_op);
+  //if (verbose) grvy_printf(ginfo, "Pre 9.\n");  
 
+  //if (verbose) grvy_printf(ginfo, " here we go... \n");
   std::unique_ptr<HypreAMS> Paar(new HypreAMS(*Kpre_op.As<HypreParMatrix>(), Aspace_));
+  //if (verbose) grvy_printf(ginfo, " ... okay 1\n");  
   Paar->iterative_mode = false;
   if (!preconditioner_spd) {
     Paar->SetSingularProblem();
   }
+  //if (verbose) grvy_printf(ginfo, " ... okay 2\n");
 
   std::unique_ptr<Operator> Paai(new ScaledOperator(Paar.get(), -1.0));
 
@@ -462,6 +486,7 @@ void QuasiMagnetostaticSolver3D::solveStep() {
   //    vector potential using operators set up by Initialize() and
   //    InitializeCurrent() fcns
   FGMRESSolver solver(tpsP_->getTPSCommWorld());
+  //if (verbose) grvy_printf(ginfo, " ... okay 3\n");    
 
   solver.SetPreconditioner(BDP);
   solver.SetOperator(*qms);
@@ -486,7 +511,7 @@ void QuasiMagnetostaticSolver3D::solveStep() {
     if (Bimag_ == NULL) Bimag_ = new ParGridFunction(Bspace_);
     *Breal_ = 0;
 
-    ParDiscreteLinearOperator *curl = new ParDiscreteLinearOperator(Aspace_, Bspace_);
+    ParDiscreteLinearOperator* curl = new ParDiscreteLinearOperator(Aspace_, Bspace_);
     curl->AddDomainInterpolator(new CurlInterpolator);
     curl->Assemble();
     curl->Finalize();
@@ -531,6 +556,7 @@ void QuasiMagnetostaticSolver3D::solveStep() {
     paraview_dc.RegisterField("magEfield_real", this->Ereal_);
     paraview_dc.RegisterField("magEfield_imag", this->Eimag_);
     paraview_dc.RegisterField("joule_heating", joule_heating_);
+    // paraview_dc.RegisterField("jh-region", jhRegion_);    
 
     if (em_opts_.evaluate_magnetic_field) {
       paraview_dc.RegisterField("magnfield_real", Breal_);
@@ -571,8 +597,8 @@ void QuasiMagnetostaticSolver3D::InterpolateToYAxis() const {
 
   Array<int> eid;
   Array<IntegrationPoint> ips;
-  double *Byloc = new double[em_opts_.nBy];
-  double *By = new double[em_opts_.nBy];
+  double* Byloc = new double[em_opts_.nBy];
+  double* By = new double[em_opts_.nBy];
   Vector Bpoint(dim_);
 
   // Get element numbers and integration points
@@ -660,8 +686,8 @@ void QuasiMagnetostaticSolver3D::setStoreE(bool storeE) {
   }
 }
 
-double QuasiMagnetostaticSolver3D::elementJouleHeating(const FiniteElement &el, ElementTransformation &Tr,
-                                                       const Vector &elfun) {
+double QuasiMagnetostaticSolver3D::elementJouleHeating(const FiniteElement& el, ElementTransformation& Tr,
+                                                       const Vector& elfun) {
   // Get size info
   const int dof = el.GetDof();
   const int nvar = 1;
@@ -678,13 +704,13 @@ double QuasiMagnetostaticSolver3D::elementJouleHeating(const FiniteElement &el, 
   // Get quadrature rule
   const int order = el.GetOrder();
   const int intorder = order + 1;
-  const IntegrationRule *ir = &IntRules.Get(el.GetGeomType(), intorder);
+  const IntegrationRule* ir = &IntRules.Get(el.GetGeomType(), intorder);
 
   double elem_jh = 0;
 
   // for every quadrature point...
   for (int i = 0; i < ir->GetNPoints(); i++) {
-    const IntegrationPoint &ip = ir->IntPoint(i);
+    const IntegrationPoint& ip = ir->IntPoint(i);
     Tr.SetIntPoint(&ip);
 
     // evaluate basis functions
@@ -698,6 +724,28 @@ double QuasiMagnetostaticSolver3D::elementJouleHeating(const FiniteElement &el, 
 
     const double wt = ip.weight * Tr.Weight();
     elem_jh += qpcontrib * wt;
+
+    /*
+    // HERE
+    // need to modify here so that joule heating is only IN torch
+    // this is a problem-specific hack (HACK)
+    double rCyl = 0.028;
+    double x, z, dist;
+    double wgt = 1.0;
+    Vector coords(Tr.GetSpaceDim());
+    Tr.Transform(ip, coords);
+    x = coords[0];
+    // unused, but if we need it later... y = coords[1];
+    dist = x * x;
+    // if (dim_ == Tr.GetSpaceDim()) {
+    if (dim_ == 3) {
+      z = coords[2];
+      dist += z * z;
+    }
+    dist = std::sqrt(dist);
+    if (dist > rCyl) wgt = 0.0;
+    elem_jh += qpcontrib * wt * wgt;
+    */
   }
 
   return elem_jh;
@@ -705,7 +753,7 @@ double QuasiMagnetostaticSolver3D::elementJouleHeating(const FiniteElement &el, 
 
 double QuasiMagnetostaticSolver3D::totalJouleHeating() {
   const int NE = pmesh_->GetNE();
-  const ParFiniteElementSpace *fes = jh_space_;
+  const ParFiniteElementSpace* fes = jh_space_;
 
   double int_jh = 0;
 
@@ -714,10 +762,10 @@ double QuasiMagnetostaticSolver3D::totalJouleHeating() {
 
   // loop over elements on this mpi rank and integrate joule heating
   for (int ielem = 0; ielem < NE; ielem++) {
-    const FiniteElement *fe = fes->GetFE(ielem);
-    ElementTransformation *T = fes->GetElementTransformation(ielem);
+    const FiniteElement* fe = fes->GetFE(ielem);
+    ElementTransformation* T = fes->GetElementTransformation(ielem);
 #if MFEM_VERSION >= 40400
-    DofTransformation *doftrans = fes->GetElementVDofs(ielem, vdofs);
+    DofTransformation* doftrans = fes->GetElementVDofs(ielem, vdofs);
     joule_heating_->GetSubVector(vdofs, el_x);
     if (doftrans) {
       doftrans->InvTransformPrimal(el_x);
@@ -737,7 +785,7 @@ double QuasiMagnetostaticSolver3D::totalJouleHeating() {
   return total_int_jh;
 }
 
-void JFun(const Vector &x, Vector &J) {
+void JFun(const Vector& x, Vector& J) {
   Vector axx(3);
 
   axx(0) = axis(1) * x(2) - axis(2) * x(1);
@@ -748,11 +796,11 @@ void JFun(const Vector &x, Vector &J) {
   J = axx;
 }
 
-static double radius(const Vector &x) { return x[0]; }
+static double radius(const Vector& x) { return x[0]; }
 
-static double oneOverRadius(const Vector &x) { return 1.0 / x[0]; }
+static double oneOverRadius(const Vector& x) { return 1.0 / x[0]; }
 
-QuasiMagnetostaticSolverAxiSym::QuasiMagnetostaticSolverAxiSym(ElectromagneticOptions em_opts, TPS::Tps *tps)
+QuasiMagnetostaticSolverAxiSym::QuasiMagnetostaticSolverAxiSym(ElectromagneticOptions em_opts, TPS::Tps* tps)
     : QuasiMagnetostaticSolverBase(em_opts, tps) {
   h1_ = NULL;
   Atheta_space_ = NULL;
@@ -799,7 +847,7 @@ void QuasiMagnetostaticSolverAxiSym::initialize() {
 
   // 1a) Read the serial mesh (on each mpi rank)
   if (verbose) grvy_printf(ginfo, "Reading EM mesh file: %s\n", em_opts_.mesh_file.c_str());
-  Mesh *mesh = new Mesh(em_opts_.mesh_file.c_str(), 1, 1);
+  Mesh* mesh = new Mesh(em_opts_.mesh_file.c_str(), 1, 1);
   dim_ = mesh->Dimension();
   if (dim_ != 2) {
     if (verbose) {
@@ -985,6 +1033,7 @@ void QuasiMagnetostaticSolverAxiSym::solveStep() {
   if (verbose) grvy_printf(ginfo, "Solving the axisymmetric quasi-magnetostatic system.\n");
 
   assert(operator_initialized_ && current_initialized_);
+  //if (verbose) grvy_printf(ginfo, "okay 1.\n");  
 
   // Set up block soln and rhs
   BlockVector Atheta_vec(offsets_), rhs_vec(offsets_);
@@ -997,6 +1046,7 @@ void QuasiMagnetostaticSolverAxiSym::solveStep() {
 
   Atheta_real_->ParallelAssemble(Atheta_vec.GetBlock(0));
   Atheta_imag_->ParallelAssemble(Atheta_vec.GetBlock(1));
+  //if (verbose) grvy_printf(ginfo, "okay 2.\n");    
 
   // NB: Have assumed that driving current has only REAL content
   r_->ParallelAssemble(rhs_vec.GetBlock(0));
@@ -1007,6 +1057,7 @@ void QuasiMagnetostaticSolverAxiSym::solveStep() {
   K_->FormSystemMatrix(ess_bdr_tdofs_, Kdiag);
   K_->EliminateVDofsInRHS(ess_bdr_tdofs_, Atheta_vec.GetBlock(0), rhs_vec.GetBlock(0));
   K_->EliminateVDofsInRHS(ess_bdr_tdofs_, Atheta_vec.GetBlock(1), rhs_vec.GetBlock(1));
+  //if (verbose) grvy_printf(ginfo, "okay 3.\n");    
 
   plasma_conductivity_coef_->SetGridFunction(plasma_conductivity_);
 
@@ -1014,18 +1065,22 @@ void QuasiMagnetostaticSolverAxiSym::solveStep() {
   const double mu0_omega = em_opts_.mu0 * em_opts_.current_frequency * 2 * M_PI;
   ProductCoefficient temp_coef(mu0_omega, *plasma_conductivity_coef_);
   ProductCoefficient mu_sigma_omega(temp_coef, radius_coeff);
+  //if (verbose) grvy_printf(ginfo, "okay 4.\n");  
 
   std::unique_ptr<ParBilinearForm> Kconductivity(new ParBilinearForm(Atheta_space_));
   Kconductivity->AddDomainIntegrator(new MassIntegrator(mu_sigma_omega));
   Kconductivity->Assemble();
+  //if (verbose) grvy_printf(ginfo, "okay 5.\n");    
 
   OperatorPtr Koffd;
   Kconductivity->FormSystemMatrix(ess_bdr_tdofs_, Koffd);
+  //if (verbose) grvy_printf(ginfo, "okay 6.\n");    
 
-  HypreParMatrix *Kdiag_mat = Kdiag.As<HypreParMatrix>();
-  HypreParMatrix *Koffd_mat = Koffd.As<HypreParMatrix>();
+  HypreParMatrix* Kdiag_mat = Kdiag.As<HypreParMatrix>();
+  HypreParMatrix* Koffd_mat = Koffd.As<HypreParMatrix>();
 
   Koffd_mat->EliminateRows(ess_bdr_tdofs_);
+  //if (verbose) grvy_printf(ginfo, "okay 7.\n");    
 
   std::unique_ptr<BlockOperator> qms(new BlockOperator(offsets_));
 
@@ -1036,37 +1091,51 @@ void QuasiMagnetostaticSolverAxiSym::solveStep() {
 
   // Set up block preconditioner
   FunctionCoefficient one_over_radius_coeff(oneOverRadius);
+  //if (verbose) grvy_printf(ginfo, "okay 8.\n");    
 
   std::unique_ptr<ParBilinearForm> Kpre(new ParBilinearForm(Atheta_space_));
   Kpre->AddDomainIntegrator(new MassIntegrator(mu_sigma_omega));
   Kpre->AddDomainIntegrator(new DiffusionIntegrator(radius_coeff));
   Kpre->AddDomainIntegrator(new MassIntegrator(one_over_radius_coeff));
   Kpre->Assemble();
+  //if (verbose) grvy_printf(ginfo, "okay 9.\n");    
 
   OperatorPtr KpreOp;
   Kpre->FormSystemMatrix(ess_bdr_tdofs_, KpreOp);
-
+  //if (verbose) grvy_printf(ginfo, "okay 10.\n");  
+  
+  // my_hypre_solver.SetErrorMode(HypreSolver::IGNORE_HYPRE_ERRORS);
   std::unique_ptr<HypreBoomerAMG> prec(new HypreBoomerAMG(*KpreOp.As<HypreParMatrix>()));
   prec->SetPrintLevel(em_opts_.print_level);
+  //if (verbose) grvy_printf(ginfo, "okay 11.\n");
+  prec->SetErrorMode(HypreSolver::IGNORE_HYPRE_ERRORS);  
 
   BlockDiagonalPreconditioner BDP(offsets_);
   BDP.SetDiagonalBlock(0, prec.get());
   BDP.SetDiagonalBlock(1, prec.get());
+  //if (verbose) grvy_printf(ginfo, "okay 12.\n");    
 
   FGMRESSolver solver(tpsP_->getTPSCommWorld());
+  //if (verbose) grvy_printf(ginfo, "okay 13.\n");    
 
   solver.SetPreconditioner(BDP);
+  //if (verbose) grvy_printf(ginfo, "okay 14.\n");      
   solver.SetOperator(*qms);
+  //if (verbose) grvy_printf(ginfo, "okay 15.\n");
 
   solver.SetRelTol(em_opts_.rtol);
   solver.SetAbsTol(em_opts_.atol);
   solver.SetMaxIter(em_opts_.max_iter);
   solver.SetPrintLevel(em_opts_.print_level);
+  //if (verbose) grvy_printf(ginfo, "okay 16.\n");  
 
+  // solver.SetErrorMode(HypreSolver::IGNORE_HYPRE_ERRORS);
   solver.Mult(rhs_vec, Atheta_vec);
+  //if (verbose) grvy_printf(ginfo, "okay 17.\n");    
 
   Atheta_real_->Distribute(&(Atheta_vec.GetBlock(0)));
   Atheta_imag_->Distribute(&(Atheta_vec.GetBlock(1)));
+  //if (verbose) grvy_printf(ginfo, "okay 18.\n");  
 
   // TODO(trevilo): Compute B field (maybe... we only need it for validation comparisons)
 
@@ -1084,6 +1153,8 @@ void QuasiMagnetostaticSolverAxiSym::solveStep() {
   tmp2 *= (*plasma_conductivity_);
   tmp2 *= 2.0 * omega2;
 
+  // joule_heating is grid funtion and tmp2 is a vector,
+  // this shouldnt work, but atheta_real is also a grid function
   *joule_heating_ = tmp2;
 
   if (this->storeE_) {
@@ -1131,8 +1202,8 @@ void QuasiMagnetostaticSolverAxiSym::setStoreE(bool storeE) {
   }
 }
 
-double QuasiMagnetostaticSolverAxiSym::elementJouleHeating(const FiniteElement &el, ElementTransformation &Tr,
-                                                           const Vector &elfun) {
+double QuasiMagnetostaticSolverAxiSym::elementJouleHeating(const FiniteElement& el, ElementTransformation& Tr,
+                                                           const Vector& elfun) {
   // Get size info
   const int dof = el.GetDof();
   const int dim = el.GetDim();
@@ -1152,13 +1223,13 @@ double QuasiMagnetostaticSolverAxiSym::elementJouleHeating(const FiniteElement &
   // Get quadrature rule
   const int order = el.GetOrder();
   const int intorder = order + 1;
-  const IntegrationRule *ir = &IntRules.Get(el.GetGeomType(), intorder);
+  const IntegrationRule* ir = &IntRules.Get(el.GetGeomType(), intorder);
 
   double elem_jh = 0;
 
   // for every quadrature point...
   for (int i = 0; i < ir->GetNPoints(); i++) {
-    const IntegrationPoint &ip = ir->IntPoint(i);
+    const IntegrationPoint& ip = ir->IntPoint(i);
     Tr.SetIntPoint(&ip);
 
     // evaluate radius
@@ -1185,7 +1256,7 @@ double QuasiMagnetostaticSolverAxiSym::elementJouleHeating(const FiniteElement &
 
 double QuasiMagnetostaticSolverAxiSym::totalJouleHeating() {
   const int NE = pmesh_->GetNE();
-  const ParFiniteElementSpace *fes = this->getFESpace();
+  const ParFiniteElementSpace* fes = this->getFESpace();
 
   double int_jh = 0;
 
@@ -1194,10 +1265,10 @@ double QuasiMagnetostaticSolverAxiSym::totalJouleHeating() {
 
   // loop over elements on this mpi rank and integrate joule heating
   for (int ielem = 0; ielem < NE; ielem++) {
-    const FiniteElement *fe = fes->GetFE(ielem);
-    ElementTransformation *T = fes->GetElementTransformation(ielem);
+    const FiniteElement* fe = fes->GetFE(ielem);
+    ElementTransformation* T = fes->GetElementTransformation(ielem);
 #if MFEM_VERSION >= 40400
-    DofTransformation *doftrans = fes->GetElementVDofs(ielem, vdofs);
+    DofTransformation* doftrans = fes->GetElementVDofs(ielem, vdofs);
     joule_heating_->GetSubVector(vdofs, el_x);
     if (doftrans) {
       doftrans->InvTransformPrimal(el_x);
@@ -1241,18 +1312,18 @@ double QuasiMagnetostaticSolverAxiSym::coilCurrent() const {
   // factor of 2 \pi radius
   double current = 0;
   const int NE = pmesh_->GetNE();
-  const ParFiniteElementSpace *fes = Atheta_space_;
+  const ParFiniteElementSpace* fes = Atheta_space_;
 
   for (int ielem = 0; ielem < NE; ielem++) {
-    const FiniteElement *fe = fes->GetFE(ielem);
-    ElementTransformation *T = fes->GetElementTransformation(ielem);
+    const FiniteElement* fe = fes->GetFE(ielem);
+    ElementTransformation* T = fes->GetElementTransformation(ielem);
 
     // B/c the current is piecewise constant, first order rule is sufficient
     const int intorder = 1;
-    const IntegrationRule *ir = &IntRules.Get(fe->GetGeomType(), intorder);
+    const IntegrationRule* ir = &IntRules.Get(fe->GetGeomType(), intorder);
 
     for (int i = 0; i < ir->GetNPoints(); i++) {
-      const IntegrationPoint &ip = ir->IntPoint(i);
+      const IntegrationPoint& ip = ir->IntPoint(i);
       T->SetIntPoint(&ip);
       current += ip.weight * T->Weight() * J0coef.Eval(*T, ip);
     }
@@ -1270,11 +1341,11 @@ double QuasiMagnetostaticSolverAxiSym::magneticEnergy() const {
 
   const double mu0 = em_opts_.mu0;
   const int NE = pmesh_->GetNE();
-  const ParFiniteElementSpace *fes = Atheta_space_;
+  const ParFiniteElementSpace* fes = Atheta_space_;
 
   for (int ielem = 0; ielem < NE; ielem++) {
-    const FiniteElement *fe = fes->GetFE(ielem);
-    ElementTransformation *T = fes->GetElementTransformation(ielem);
+    const FiniteElement* fe = fes->GetFE(ielem);
+    ElementTransformation* T = fes->GetElementTransformation(ielem);
 
     // Get size info
     const int dof = fe->GetDof();
@@ -1307,7 +1378,7 @@ double QuasiMagnetostaticSolverAxiSym::magneticEnergy() const {
     Vector el_Areal;
     Vector el_Aimag;
 
-    DofTransformation *doftrans = fes->GetElementVDofs(ielem, vdofs);
+    DofTransformation* doftrans = fes->GetElementVDofs(ielem, vdofs);
     Atheta_real_->GetSubVector(vdofs, el_Areal);
     if (doftrans) {
       doftrans->InvTransformPrimal(el_Areal);
@@ -1324,11 +1395,11 @@ double QuasiMagnetostaticSolverAxiSym::magneticEnergy() const {
     // Get quadrature rule
     const int order = fe->GetOrder();
     const int intorder = 2 * order + 1;
-    const IntegrationRule *ir = &IntRules.Get(fe->GetGeomType(), intorder);
+    const IntegrationRule* ir = &IntRules.Get(fe->GetGeomType(), intorder);
 
     // for every quadrature point...
     for (int i = 0; i < ir->GetNPoints(); i++) {
-      const IntegrationPoint &ip = ir->IntPoint(i);
+      const IntegrationPoint& ip = ir->IntPoint(i);
       T->SetIntPoint(&ip);
 
       // evaluate radius
@@ -1351,13 +1422,13 @@ double QuasiMagnetostaticSolverAxiSym::magneticEnergy() const {
       MultAtB(el_Areal_mat, dshape, Areal_x);
       MultAtB(el_Aimag_mat, dshape, Aimag_x);
 
-      const double *hAr = Areal.HostRead();
-      const double *hAi = Aimag.HostRead();
-      const double *hAr_x = Areal_x.HostRead();
-      const double *hAi_x = Aimag_x.HostRead();
+      const double* hAr = Areal.HostRead();
+      const double* hAi = Aimag.HostRead();
+      const double* hAr_x = Areal_x.HostRead();
+      const double* hAi_x = Aimag_x.HostRead();
 
-      double *hBr = Breal.HostWrite();
-      double *hBi = Bimag.HostWrite();
+      double* hBr = Breal.HostWrite();
+      double* hBi = Bimag.HostWrite();
 
       // B = curl(A)
       hBr[0] = -hAr_x[1];

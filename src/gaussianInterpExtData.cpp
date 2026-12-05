@@ -49,8 +49,8 @@
 using namespace mfem;
 using namespace mfem::common;
 
-GaussianInterpExtData::GaussianInterpExtData(mfem::ParMesh *pmesh, LoMachOptions *loMach_opts,
-                                             temporalSchemeCoefficients &coeff, TPS::Tps *tps)
+GaussianInterpExtData::GaussianInterpExtData(mfem::ParMesh* pmesh, LoMachOptions* loMach_opts,
+                                             temporalSchemeCoefficients& coeff, TPS::Tps* tps)
     : tpsP_(tps), loMach_opts_(loMach_opts), pmesh_(pmesh), coeff_(coeff) {
   nprocs_ = pmesh_->GetNRanks();
   rank_ = pmesh_->GetMyRank();
@@ -212,13 +212,16 @@ void GaussianInterpExtData::initializeSelf() {
     tke_gf_ = 0.0;
     v2_gf_.SetSpace(sfes_);
     v2_gf_ = 0.0;
+    tdr_gf_.SetSpace(sfes_);
+    tdr_gf_ = 0.0;    
     toTurbModel_interface_.NuTdata = &nut_gf_;
     toTurbModel_interface_.TKEdata = &tke_gf_;
     toTurbModel_interface_.V2data = &v2_gf_;
+    toTurbModel_interface_.TDRdata = &tdr_gf_;    
   }
 }
 
-void GaussianInterpExtData::initializeViz(ParaViewDataCollection &pvdc) {
+void GaussianInterpExtData::initializeViz(ParaViewDataCollection& pvdc) {
   if (isInterpInlet_) {
     pvdc.RegisterField("externalTemp", &temperature_gf_);
     pvdc.RegisterField("externalU", &velocity_gf_);
@@ -231,6 +234,7 @@ void GaussianInterpExtData::initializeViz(ParaViewDataCollection &pvdc) {
   if (isInterpTurbInlet_) {
     pvdc.RegisterField("externalTKE", &tke_gf_);
     pvdc.RegisterField("externalV2", &v2_gf_);
+    pvdc.RegisterField("externalTDR", &tdr_gf_);    
   }
 
   if (isInterpTurbField_) {
@@ -279,13 +283,13 @@ void GaussianInterpExtData::setInlet() {
     }
   }
 
-  double *Tdata = temperature_gf_.HostReadWrite();
-  double *Udata = velocity_gf_.HostReadWrite();
-  double *U0 = vel0_gf_.HostReadWrite();
-  double *Thdata = swirl_gf_.HostReadWrite();
-  double *Th0 = swirl0_gf_.HostReadWrite();
-  double *Ydata = Yn_gf_.HostReadWrite();
-  double *hcoords = coordsDof.HostReadWrite();
+  double* Tdata = temperature_gf_.HostReadWrite();
+  double* Udata = velocity_gf_.HostReadWrite();
+  double* U0 = vel0_gf_.HostReadWrite();
+  double* Thdata = swirl_gf_.HostReadWrite();
+  double* Th0 = swirl0_gf_.HostReadWrite();
+  double* Ydata = Yn_gf_.HostReadWrite();
+  double* hcoords = coordsDof.HostReadWrite();
 
   struct inlet_profile {
     // double x, y, z, rho, temp, u, v, w;
@@ -295,14 +299,14 @@ void GaussianInterpExtData::setInlet() {
   string fnameBase;
   std::string basepath("./inputs/");
   fnameBase = (basepath + fname_);
-  const char *fnameRead = fnameBase.c_str();
+  const char* fnameRead = fnameBase.c_str();
   int nCount = 0;
 
   // find size
   if (rank0_) {
     std::cout << " Attempting to open inlet file for counting... " << fnameRead << " ";
 
-    FILE *inlet_file;
+    FILE* inlet_file;
     if ((inlet_file = fopen(fnameRead, "r"))) {
       std::cout << " ...and open" << endl;
       fflush(stdout);
@@ -449,8 +453,11 @@ void GaussianInterpExtData::setInlet() {
           continue;
         }
 
-        dist = sqrt((xp[0] - inlet[j].x) * (xp[0] - inlet[j].x) + (xp[1] - inlet[j].y) * (xp[1] - inlet[j].y) +
-                    (xp[2] - inlet[j].z) * (xp[2] - inlet[j].z));
+        dist = (xp[0] - inlet[j].x) * (xp[0] - inlet[j].x) + (xp[1] - inlet[j].y) * (xp[1] - inlet[j].y);
+	if (dim_ == 3) {
+	  dist += (xp[2] - inlet[j].z) * (xp[2] - inlet[j].z);
+        }
+	dist = std::sqrt(dist);
         distMin = std::min(distMin, dist);
       }
 
@@ -462,8 +469,12 @@ void GaussianInterpExtData::setInlet() {
           continue;
         }
 
-        dist = sqrt((xp[0] - inlet[j].x) * (xp[0] - inlet[j].x) + (xp[1] - inlet[j].y) * (xp[1] - inlet[j].y) +
-                    (xp[2] - inlet[j].z) * (xp[2] - inlet[j].z));
+        dist = (xp[0] - inlet[j].x) * (xp[0] - inlet[j].x) + (xp[1] - inlet[j].y) * (xp[1] - inlet[j].y);
+	if (dim_ == 3) {
+          dist += (xp[2] - inlet[j].z) * (xp[2] - inlet[j].z);
+        }
+        dist = std::sqrt(dist);
+	
         if (dist > distMin) {
           distMinSecond = std::min(distMinSecond, dist);
         }
@@ -478,10 +489,14 @@ void GaussianInterpExtData::setInlet() {
           continue;
         }
 
-        dist = sqrt((xp[0] - inlet[j].x) * (xp[0] - inlet[j].x) + (xp[1] - inlet[j].y) * (xp[1] - inlet[j].y) +
-                    (xp[2] - inlet[j].z) * (xp[2] - inlet[j].z));
+        dist = (xp[0] - inlet[j].x) * (xp[0] - inlet[j].x) + (xp[1] - inlet[j].y) * (xp[1] - inlet[j].y);
+	if (dim_ == 3) {
+	  dist += (xp[2] - inlet[j].z) * (xp[2] - inlet[j].z);
+	}
+	dist = std::sqrt(dist);
 
         // gaussian interpolation
+	/*
         if (dist <= 1.5 * radius) {
           wt = exp(-(dist * dist) / (radius * radius));
           wt_tot += wt;
@@ -493,8 +508,9 @@ void GaussianInterpExtData::setInlet() {
             val_y[is] = val_y[is] + wt * inlet[j].yn[is];
           }
         }
+	*/
 
-        /*
+        /**/
           // nearest
           if (dist <= distMin) {
             wt_tot = 1.0;
@@ -502,8 +518,11 @@ void GaussianInterpExtData::setInlet() {
             val_v = inlet[j].v;
             val_w = inlet[j].w;
             val_T = inlet[j].temp;
+	    // if (val_v > 4.0) {
+	    //   std::cout << "interpolation vertical vel: " << val_v << endl;
+	    // }
           }
-        */
+	  /**/
         // double *hcoords = coordsDof.HostReadWrite();
       }
 
@@ -561,8 +580,8 @@ void GaussianInterpExtData::setFieldInitSpec() {
   pmesh_->GetNodes(coordsDof);
   // now repeat for the spec field data
   // TODO(garobed1): no support for 3D
-  double *Yfulldata = Yfull_gf_.HostReadWrite();
-  double *hcoords = coordsDof.HostReadWrite();
+  double* Yfulldata = Yfull_gf_.HostReadWrite();
+  double* hcoords = coordsDof.HostReadWrite();
 
   const int maxSpec = 10;
 
@@ -573,14 +592,14 @@ void GaussianInterpExtData::setFieldInitSpec() {
   string fnamespecBase;
   std::string basepathspec("./inputs/");
   fnamespecBase = (basepathspec + fname_spec_);
-  const char *fnamespecRead = fnamespecBase.c_str();
+  const char* fnamespecRead = fnamespecBase.c_str();
   int nCountSpec = 0;
 
   // find size
   if (rank0_) {
     std::cout << " Attempting to open species file for counting... " << fnamespecRead << " ";
 
-    FILE *field_file;
+    FILE* field_file;
     if ((field_file = fopen(fnamespecRead, "r"))) {
       std::cout << " ...and open" << endl;
       fflush(stdout);
@@ -752,8 +771,8 @@ void GaussianInterpExtData::setFieldTurbVisc() {
   pmesh_->GetNodes(coordsDof);
   // now repeat for the turb field data
   // TODO(garobed1): no support for 3D
-  double *NuTdata = nut_gf_.HostReadWrite();
-  double *hcoords = coordsDof.HostReadWrite();
+  double* NuTdata = nut_gf_.HostReadWrite();
+  double* hcoords = coordsDof.HostReadWrite();
 
   struct turb_profile {
     double x, y, z, nut;
@@ -762,14 +781,14 @@ void GaussianInterpExtData::setFieldTurbVisc() {
   string fnameturbBase;
   std::string basepathturb("./inputs/");
   fnameturbBase = (basepathturb + fname_turb_);
-  const char *fnameturbRead = fnameturbBase.c_str();
+  const char* fnameturbRead = fnameturbBase.c_str();
   int nCountTurb = 0;
 
   // find size
   if (rank0_) {
     std::cout << " Attempting to open turb file for counting... " << fnameturbRead << " ";
 
-    FILE *inlet_file;
+    FILE* inlet_file;
     if ((inlet_file = fopen(fnameturbRead, "r"))) {
       std::cout << " ...and open" << endl;
       fflush(stdout);
@@ -913,25 +932,26 @@ void GaussianInterpExtData::setInletTurbScalars() {
   ParGridFunction coordsDof(vfes_);
   pmesh_->GetNodes(coordsDof);
 
-  double *TKEdata = tke_gf_.HostReadWrite();
-  double *V2data = v2_gf_.HostReadWrite();
-  double *hcoords = coordsDof.HostReadWrite();
+  double* TKEdata = tke_gf_.HostReadWrite();
+  double* V2data = v2_gf_.HostReadWrite();
+  double* TDRdata = tdr_gf_.HostReadWrite();  
+  double* hcoords = coordsDof.HostReadWrite();
 
   struct tke_profile {
-    double x, y, z, tke, v2;
+    double x, y, z, tke, v2, tdr;
   };
 
   string fnametkeBase;
   std::string basepathtke("./inputs/");
   fnametkeBase = (basepathtke + fname_tke_);
-  const char *fnametkeRead = fnametkeBase.c_str();
+  const char* fnametkeRead = fnametkeBase.c_str();
   int nCountTKE = 0;
 
   // find size
   if (rank0_) {
     std::cout << " Attempting to open zeta-f file for counting... " << fnametkeRead << " ";
 
-    FILE *inlet_file;
+    FILE* inlet_file;
     if ((inlet_file = fopen(fnametkeRead, "r"))) {
       std::cout << " ...and open" << endl;
       fflush(stdout);
@@ -977,7 +997,7 @@ void GaussianInterpExtData::setInletTurbScalars() {
         double buffer = std::stod(substr);
         entry++;
 
-        // using the current format, SHOULD CHANGE
+        // using the current format
         if (entry == 1) {
           tke_pr[nLines].x = buffer;
         } else if (entry == 2) {
@@ -985,9 +1005,11 @@ void GaussianInterpExtData::setInletTurbScalars() {
         } else if (entry == 3) {
           tke_pr[nLines].z = buffer;
         } else if (entry == 4) {
-          tke_pr[nLines].tke = buffer * tke_bc_fac_;
+          tke_pr[nLines].tke = buffer; // * tke_bc_fac_;
         } else if (entry == 5) {
-          tke_pr[nLines].v2 = buffer * tke_bc_fac_;
+          tke_pr[nLines].v2 = buffer; // * tke_bc_fac_;
+        } else if (entry == 6) {
+          tke_pr[nLines].tdr = buffer;
         }
       }
       // tke_pr[nLines].z = 0.0;
@@ -998,7 +1020,8 @@ void GaussianInterpExtData::setInletTurbScalars() {
   }
 
   // broadcast data
-  MPI_Bcast(&tke_pr, nCountTKE * 5, MPI_DOUBLE, 0, tpsP_->getTPSCommWorld());
+  // MPI_Bcast(&tke_pr, nCountTKE * 5, MPI_DOUBLE, 0, tpsP_->getTPSCommWorld());
+  MPI_Bcast(&tke_pr, nCountTKE * 6, MPI_DOUBLE, 0, tpsP_->getTPSCommWorld());
   if (rank0_) {
     std::cout << " communicated tke data" << endl;
     fflush(stdout);
@@ -1031,30 +1054,39 @@ void GaussianInterpExtData::setInletTurbScalars() {
       double wt_tot = 0.0;
       double val_TKE = 0.0;
       double val_V2 = 0.0;
+      double val_TDR = 0.0;      
 
       // minimum distance in interpolant field
       double distMin = 1.0e12;
       for (int j = 0; j < nCountTKE; j++) {
+	
         // exclude points outside the domain
-        if (tke_pr[j].tke < 0.0 && tke_pr[j].v2 < 0.0) {
-          continue;
+        // if (tke_pr[j].tke < 0.0 && tke_pr[j].v2 < 0.0) {
+        //  continue;
+        //}
+	
+        dist = (xp[0] - tke_pr[j].x) * (xp[0] - tke_pr[j].x) + (xp[1] - tke_pr[j].y) * (xp[1] - tke_pr[j].y);
+        if (dim_ == 3) {
+          dist += (xp[2] - tke_pr[j].z) * (xp[2] - tke_pr[j].z);
         }
-
-        dist = sqrt((xp[0] - tke_pr[j].x) * (xp[0] - tke_pr[j].x) + (xp[1] - tke_pr[j].y) * (xp[1] - tke_pr[j].y) +
-                    (xp[2] - tke_pr[j].z) * (xp[2] - tke_pr[j].z));
+        dist = std::sqrt(dist);
         distMin = std::min(distMin, dist);
       }
 
       // find second closest data pt
       double distMinSecond = 1.0e12;
       for (int j = 0; j < nCountTKE; j++) {
+	
         // exclude points outside the domain
         if (tke_pr[j].tke < 0.0) {
           continue;
         }
 
-        dist = sqrt((xp[0] - tke_pr[j].x) * (xp[0] - tke_pr[j].x) + (xp[1] - tke_pr[j].y) * (xp[1] - tke_pr[j].y) +
-                    (xp[2] - tke_pr[j].z) * (xp[2] - tke_pr[j].z));
+        dist = (xp[0] - tke_pr[j].x) * (xp[0] - tke_pr[j].x) + (xp[1] - tke_pr[j].y) * (xp[1] - tke_pr[j].y);
+        if (dim_ == 3) {
+          dist += (xp[2] - tke_pr[j].z) * (xp[2] - tke_pr[j].z);
+        }
+        dist = std::sqrt(dist);
         if (dist > distMin) {
           distMinSecond = std::min(distMinSecond, dist);
         }
@@ -1064,32 +1096,48 @@ void GaussianInterpExtData::setInletTurbScalars() {
       radius = distMinSecond;
 
       for (int j = 0; j < nCountTKE; j++) {
+	
         // exclude points outside the domain
         if (tke_pr[j].tke < 0.0 && tke_pr[j].v2 < 0.0) {
           continue;
-        }
+	}
 
-        dist = sqrt((xp[0] - tke_pr[j].x) * (xp[0] - tke_pr[j].x) + (xp[1] - tke_pr[j].y) * (xp[1] - tke_pr[j].y) +
-                    (xp[2] - tke_pr[j].z) * (xp[2] - tke_pr[j].z));
+        dist = (xp[0] - tke_pr[j].x) * (xp[0] - tke_pr[j].x) + (xp[1] - tke_pr[j].y) * (xp[1] - tke_pr[j].y);
+	if (dim_ == 3) {
+         dist += (xp[2] - tke_pr[j].z) * (xp[2] - tke_pr[j].z);
+        }
+	dist = std::sqrt(dist);
 
         // gaussian interpolation
+	/*
         if (dist <= 1.5 * radius) {
           wt = exp(-(dist * dist) / (radius * radius));
           wt_tot += wt;
           val_TKE = val_TKE + wt * tke_pr[j].tke;
-          val_V2 = val_V2 + wt * tke_pr[j].tke;
+          val_V2 = val_V2 + wt * tke_pr[j].v2;
+          val_TDR = val_TDR + wt * tke_pr[j].tdr;	  
         }
+	*/
+
+        // nearest
+        if (dist <= distMin) {
+          wt_tot = 1.0;
+          val_TKE = tke_pr[j].tke;
+          val_V2 = tke_pr[j].v2;
+          val_TDR = tke_pr[j].tdr;
+        }
+	
       }
 
       if (wt_tot > 0.0) {
-        // V2data[n] = val_V2 / wt_tot;
-        // TKEdata[n] = 1.5*V2data[n];
-        // std::cout << TKEdata[n] << std::endl;
         TKEdata[n] = val_TKE / wt_tot;
-        V2data[n] = std::min(val_V2 / wt_tot, (2. / 3.) * TKEdata[n]);
+        V2data[n] = val_V2 / wt_tot;
+        // V2data[n] = std::min(val_V2 / wt_tot, (2. / 3.) * TKEdata[n]);
+        TDRdata[n] = val_TDR / wt_tot;	
       } else {
         TKEdata[n] = 0.0;
         V2data[n] = 0.0;
+        TDRdata[n] = 0.0;	
       }
     }
   }
@@ -1100,15 +1148,16 @@ void GaussianInterpExtData::step() {
   // during simulation e.g. ramping up with time
   // double *Tdata = temperature_gf_.HostReadWrite();
 
+  /**/
   // NOTE: No stepping routines implemented for the turb interps yet, change this if any are implemented
   if (!isInterpInlet_) {
     return;
   }
 
-  double *Udata = velocity_gf_.HostReadWrite();
-  double *U0 = vel0_gf_.HostReadWrite();
-  double *Thdata = swirl_gf_.HostReadWrite();
-  double *Th0 = swirl0_gf_.HostReadWrite();
+  double* Udata = velocity_gf_.HostReadWrite();
+  double* U0 = vel0_gf_.HostReadWrite();
+  double* Thdata = swirl_gf_.HostReadWrite();
+  double* Th0 = swirl0_gf_.HostReadWrite();
 
   // only addressing velocity for now and assume ic is zero
   for (int eq = 0; eq < dim_; eq++) {
@@ -1129,4 +1178,6 @@ void GaussianInterpExtData::step() {
       Thdata[i] = Th0[i] * std::min(double(coeff_.nStep) / double(rampSteps_), 1.0);
     }
   }
+  /**/
+  
 }

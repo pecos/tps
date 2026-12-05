@@ -61,7 +61,7 @@
 using namespace mfem;
 using namespace mfem::common;
 
-LoMachSolver::LoMachSolver(TPS::Tps *tps)
+LoMachSolver::LoMachSolver(TPS::Tps* tps)
     : tpsP_(tps),
       groupsMPI(new MPI_Groups(tps->getTPSCommWorld())),
       nprocs_(groupsMPI->getTPSWorldSize()),
@@ -92,7 +92,7 @@ LoMachSolver::~LoMachSolver() {
   delete flow_;
   delete thermo_;
   delete sponge_;
-  delete turbModel_;
+  // delete turbModel_; // is this causing the seg faults?
   delete avg_opts_;
   delete average_;
   delete meshData_;
@@ -183,7 +183,7 @@ void LoMachSolver::initialize() {
     thermo_ =
         new CaloricallyPerfectThermoChem(pmesh_, &loMach_opts_, temporal_coeff_, (meshData_->getGridScale()), tpsP_);
   } else if (loMach_opts_.thermo_solver == "lte-thermo-chem") {
-    thermo_ = new LteThermoChem(pmesh_, &loMach_opts_, temporal_coeff_, meshData_->getGridScale(), tpsP_);
+    thermo_ = new LteThermoChem(pmesh_, &loMach_opts_, temporal_coeff_, (meshData_->getGridScale()), tpsP_);
   } else if (loMach_opts_.thermo_solver == "reacting-flow") {
     thermo_ = new ReactingFlow(pmesh_, &loMach_opts_, temporal_coeff_, (meshData_->getGridScale()), tpsP_);
   } else {
@@ -417,17 +417,25 @@ void LoMachSolver::solveStep() {
   if (loMach_opts_.ts_opts_.integrator_type_ == LoMachTemporalOptions::CURL_CURL) {
     SetTimeIntegrationCoefficients(iter - iter_start_);
     extData_->step();
+    // if (rank0_ == true) std::cout << "external data complete" << endl;
+
     sw_thermChem_.Start();
     thermo_->step();
     sw_thermChem_.Stop();
+    // if (rank0_ == true) std::cout << "thermoChem complete" << endl;
+
     sw_flow_.Start();
     if (!disable_flow_) {
       flow_->step();
     }
     sw_flow_.Stop();
+    // if (rank0_ == true) std::cout << "flow complete" << endl;
+
     sw_turb_.Start();
     turbModel_->step();
     sw_turb_.Stop();
+    // if (rank0_ == true) std::cout << "turbulence model complete" << endl;
+
   } else {
     if (rank0_) std::cout << "Time integration not updated." << endl;
     exit(1);
@@ -445,6 +453,25 @@ void LoMachSolver::solveStep() {
 
     double max_time_per_step = 0.0;
     MPI_Reduce(&time_per_step, &max_time_per_step, 1, MPI_DOUBLE, MPI_MAX, 0, groupsMPI->getTPSCommWorld());
+
+    // Per-component wall time per step (max over ranks) to localize any slowdown
+    {
+      const double nfreq = loMach_opts_.timing_frequency_;
+      double comp_loc[3] = {(sw_flow_.RealTime() - tlast_flow_) / nfreq,
+                            (sw_thermChem_.RealTime() - tlast_thermo_) / nfreq,
+                            (sw_turb_.RealTime() - tlast_turb_) / nfreq};
+      tlast_flow_ = sw_flow_.RealTime();
+      tlast_thermo_ = sw_thermChem_.RealTime();
+      tlast_turb_ = sw_turb_.RealTime();
+      double comp_max[3];
+      MPI_Reduce(comp_loc, comp_max, 3, MPI_DOUBLE, MPI_MAX, 0, groupsMPI->getTPSCommWorld());
+      if (rank0_) {
+        std::cout << "[step-stats] iter=" << iter << std::scientific << std::setprecision(3)
+                  << " s/step: flow=" << comp_max[0] << " thermo=" << comp_max[1] << " turb=" << comp_max[2]
+                  << std::endl;
+      }
+      if (auto* tomb = dynamic_cast<Tomboulides*>(flow_)) tomb->reportStepStats();  // collective
+    }
 
     // NB: Called on all ranks, but only rank 0 prints.  We assume any
     // necessary communication is handled by the flow class
@@ -564,7 +591,7 @@ void LoMachSolver::updateTimestep() {
   auto dataU = flow_->getCurrentVelocity()->HostRead();
 
   // comes in divided by order
-  const double *dataD = (meshData_->getGridScale())->HostRead();
+  const double* dataD = (meshData_->getGridScale())->HostRead();
   int Sdof = meshData_->getDofSize();
 
   for (int n = 0; n < Sdof; n++) {
@@ -581,7 +608,7 @@ void LoMachSolver::updateTimestep() {
   double dtInst_conv = CFL_ / std::max(max_speed, 1.0e-12);
 
   double dtInst = dtInst_conv;
-  double &dt = temporal_coeff_.dt;
+  double& dt = temporal_coeff_.dt;
   if (dtInst > dt) {
     dt = dt * (1.0 + dtFactor);
     dt = std::min(dt, dtInst);
@@ -609,7 +636,7 @@ double LoMachSolver::computeCFL() {
 
   // comes in divided by order
   auto dataU = flow_->getCurrentVelocity()->HostRead();
-  const double *dataD = (meshData_->getGridScale())->HostRead();
+  const double* dataD = (meshData_->getGridScale())->HostRead();
   int Sdof = meshData_->getDofSize();
 
   MPI_Barrier(groupsMPI->getTPSCommWorld());
@@ -634,7 +661,7 @@ void LoMachSolver::setTimestep() {
   double convT_lcl = 1.0e-12;
   double min_convT = 1.0;
   double Umag;
-  const double *dataD = (meshData_->getGridScale())->HostRead();
+  const double* dataD = (meshData_->getGridScale())->HostRead();
   int Sdof = meshData_->getDofSize();
 
   // dt_fixed is initialized to -1, so if it is positive,
@@ -701,9 +728,9 @@ void LoMachSolver::SetTimeIntegrationCoefficients(int step) {
     temporal_coeff_.ab2 = 0.0;
     temporal_coeff_.ab3 = 0.0;
   } else if (step >= 1 && bdf_order == 2) {
-    temporal_coeff_.bd0 = (1.0 + 2.0 * rho1) / (1.0 + rho1);
-    temporal_coeff_.bd1 = -(1.0 + rho1);
-    temporal_coeff_.bd2 = pow(rho1, 2.0) / (1.0 + rho1);
+    temporal_coeff_.bd0 = (1.0 + 2.0 * rho1) / (1.0 + rho1); // (1+2*1) / (1+1) = 3/2
+    temporal_coeff_.bd1 = -(1.0 + rho1); // -(1+1) = -2
+    temporal_coeff_.bd2 = pow(rho1, 2.0) / (1.0 + rho1); // 1/(1+1) = 1/2
     temporal_coeff_.bd3 = 0.0;
     temporal_coeff_.ab1 = 1.0 + rho1;
     temporal_coeff_.ab2 = -rho1;
