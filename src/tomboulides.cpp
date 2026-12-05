@@ -2998,6 +2998,50 @@ void Tomboulides::reportStepStats() {
   double div_max = 0.0;
   MPI_Reduce(&div_loc, &div_max, 1, MPI_DOUBLE, MPI_MAX, 0, comm);
 
+  // Per-rank spread: which rank/host is slowest and fastest (flow time per step), and which holds the most memory.
+  // All ranks participate (collectives); only rank 0 prints.
+  {
+    int myrank = 0, nprocs = 1;
+    MPI_Comm_rank(comm, &myrank);
+    MPI_Comm_size(comm, &nprocs);
+
+    struct ValRank {
+      double v;
+      int r;
+    };
+    ValRank t_in = {tl[4], myrank}, t_max, t_min, m_in = {rss_loc, myrank}, m_max;
+    MPI_Allreduce(&t_in, &t_max, 1, MPI_DOUBLE_INT, MPI_MAXLOC, comm);
+    MPI_Allreduce(&t_in, &t_min, 1, MPI_DOUBLE_INT, MPI_MINLOC, comm);
+    MPI_Allreduce(&m_in, &m_max, 1, MPI_DOUBLE_INT, MPI_MAXLOC, comm);
+    double t_sum = 0.0;
+    MPI_Allreduce(&tl[4], &t_sum, 1, MPI_DOUBLE, MPI_SUM, comm);
+
+    char host[MPI_MAX_PROCESSOR_NAME] = {0};
+    int hlen = 0;
+    MPI_Get_processor_name(host, &hlen);
+    char host_slow[MPI_MAX_PROCESSOR_NAME], host_fast[MPI_MAX_PROCESSOR_NAME], host_mem[MPI_MAX_PROCESSOR_NAME];
+    std::copy(host, host + MPI_MAX_PROCESSOR_NAME, host_slow);
+    std::copy(host, host + MPI_MAX_PROCESSOR_NAME, host_fast);
+    std::copy(host, host + MPI_MAX_PROCESSOR_NAME, host_mem);
+    MPI_Bcast(host_slow, MPI_MAX_PROCESSOR_NAME, MPI_CHAR, t_max.r, comm);
+    MPI_Bcast(host_fast, MPI_MAX_PROCESSOR_NAME, MPI_CHAR, t_min.r, comm);
+    MPI_Bcast(host_mem, MPI_MAX_PROCESSOR_NAME, MPI_CHAR, m_max.r, comm);
+
+    // component breakdown on the slowest rank: rebuild, poisson, helm, grad
+    double slow_parts[4] = {tl[0], tl[1], tl[2], tl[3]};
+    MPI_Bcast(slow_parts, 4, MPI_DOUBLE, t_max.r, comm);
+
+    if (rank0_) {
+      std::cout << "[rank-stats] flow s/step: min=" << std::scientific << std::setprecision(3) << t_min.v << " (rank "
+                << t_min.r << " " << host_fast << ") mean=" << t_sum / nprocs << " max=" << t_max.v << " (rank "
+                << t_max.r << " " << host_slow << ") imbalance(max/mean)=" << std::fixed << std::setprecision(2)
+                << (t_sum > 0.0 ? t_max.v / (t_sum / nprocs) : 1.0) << " | slowest rank parts [s/step]: rebuild="
+                << std::scientific << std::setprecision(3) << slow_parts[0] << " poisson=" << slow_parts[1]
+                << " helm=" << slow_parts[2] << " grad=" << slow_parts[3] << " | max RSS=" << std::fixed
+                << std::setprecision(1) << m_max.v << "MB (rank " << m_max.r << " " << host_mem << ")" << std::endl;
+    }
+  }
+
   if (rank0_) {
     auto avg = [](long s, long c) { return c > 0 ? static_cast<double>(s) / c : 0.0; };
     std::cout << "[flow-stats] steps=" << stats_.nsteps << std::scientific << std::setprecision(3)
